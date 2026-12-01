@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" width="640" height="300" role="img" aria-label="Fish World Buddy wakes the agent with event-specific actions">
+  <title>Fish World Buddy feature preview</title>
+  <defs>
+    <linearGradient id="fwbg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#12263a"/>
+      <stop offset="1" stop-color="#1c3c58"/>
+    </linearGradient>
+    <linearGradient id="fwcard" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b5271"/>
+      <stop offset="1" stop-color="#234461"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="300" rx="20" fill="url(#fwbg)"/>
+
+  <!-- 左侧：三个事件源 -->
+  <g>
+    <rect x="34" y="52" width="150" height="46" rx="12" fill="url(#fwcard)" stroke="#4a90c4" stroke-width="1.5"/>
+    <circle cx="60" cy="75" r="10" fill="#5bb0e0"/>
+    <path d="M55 75h10M60 70v10" stroke="#12263a" stroke-width="2" stroke-linecap="round"/>
+    <rect x="80" y="68" width="88" height="5" rx="2.5" fill="#9fc9e2"/>
+    <rect x="80" y="78" width="60" height="4" rx="2" fill="#6f9dbb"/>
+
+    <rect x="34" y="127" width="150" height="46" rx="12" fill="url(#fwcard)" stroke="#e8a13a" stroke-width="1.5"/>
+    <path d="M60 150a10 10 0 1 1 20 0 10 10 0 1 1-20 0z" fill="none" stroke="#e8a13a" stroke-width="3"/>
+    <path d="M70 140v10l5 4" fill="none" stroke="#e8a13a" stroke-width="2.5" stroke-linecap="round"/>
+    <rect x="90" y="143" width="78" height="5" rx="2.5" fill="#e8c98a"/>
+    <rect x="90" y="153" width="52" height="4" rx="2" fill="#b9955a"/>
+
+    <rect x="34" y="202" width="150" height="46" rx="12" fill="url(#fwcard)" stroke="#5bc99a" stroke-width="1.5"/>
+    <rect x="53" y="218" width="15" height="18" rx="2" fill="none" stroke="#5bc99a" stroke-width="2.5"/>
+    <path d="M56 223h9M56 228h9M56 233h6" stroke="#5bc99a" stroke-width="2" stroke-linecap="round"/>
+    <rect x="80" y="218" width="88" height="5" rx="2.5" fill="#8fd8b7"/>
+    <rect x="80" y="228" width="60" height="4" rx="2" fill="#5b9c7e"/>
+  </g>
+
+  <!-- 汇聚箭头 -->
+  <g stroke="#6f9dbb" stroke-width="2.5" fill="none" stroke-linecap="round">
+    <path d="M184 75c40 0 50 50 78 50"/>
+    <path d="M184 150h78"/>
+    <path d="M184 225c40 0 50-50 78-50"/>
+    <path d="M252 145l12 5-12 5" fill="#6f9dbb" stroke="none"/>
+  </g>
+
+  <!-- 中间：鲸鱼徽章 -->
+  <circle cx="320" cy="150" r="62" fill="#2b5271" stroke="#4a90c4" stroke-width="3"/>
+  <path d="M288 158c0-9 7.5-15 18-15 8.5 0 15 4.5 18 11.7 3.6-1.5 6.5-4.2 8.5-8.2.5 5.4-.3 10.3-2.6 14.4 2.3 4.1 3.1 9 2.6 14.4-2-4-4.9-6.7-8.5-8.2-3 7.2-9.5 11.7-18 11.7-10.5 0-18-6-18-15z" fill="#5bb0e0"/>
+  <path d="M293 165c1.6 6.2 6.8 9.8 13.8 9.8 6.2 0 10.9-2.9 13.5-7.5-4.2 1.8-8.8 2.6-13.5 2.6-5.5 0-10.1-1.1-13.8-4.9z" fill="#bfe3f5"/>
+  <circle cx="302" cy="154" r="2.6" fill="#12263a"/>
+  <circle cx="345" cy="120" r="9" fill="#e8a13a"/>
+  <path d="M345 115v6l3 2" fill="none" stroke="#12263a" stroke-width="2" stroke-linecap="round"/>
+
+  <!-- 右箭头 -->
+  <g stroke="#6f9dbb" stroke-width="2.5" fill="none" stroke-linecap="round">
+    <path d="M382 150h54"/>
+    <path d="M430 145l12 5-12 5" fill="#6f9dbb" stroke="none"/>
+  </g>
+
+  <!-- 右侧：行动卡片 -->
+  <rect x="448" y="88" width="160" height="124" rx="14" fill="url(#fwcard)" stroke="#5bb0e0" stroke-width="2"/>
+  <circle cx="478" cy="118" r="12" fill="#5bb0e0"/>
+  <path d="M472 118h12M478 112v12" stroke="#12263a" stroke-width="2.5" stroke-linecap="round"/>
+  <rect x="498" y="113" width="92" height="6" rx="3" fill="#bfe3f5"/>
+  <rect x="498" y="123" width="66" height="4" rx="2" fill="#7fb0cf"/>
+  <rect x="466" y="146" width="124" height="4" rx="2" fill="#6f9dbb"/>
+  <rect x="466" y="158" width="104" height="4" rx="2" fill="#6f9dbb"/>
+  <rect x="466" y="176" width="60" height="16" rx="8" fill="#5bc99a"/>
+  <path d="M480 184l4 4 8-8" fill="none" stroke="#12263a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- 底部图例：三个小圆点表示三类事件强度 -->
+  <circle cx="286" cy="248" r="4" fill="#5bb0e0"/>
+  <circle cx="302" cy="248" r="4" fill="#e8a13a"/>
+  <circle cx="318" cy="248" r="4" fill="#5bc99a"/>
+</svg>

@@ -1,0 +1,32 @@
+# 鱼的世界 · 伙伴（fishworld-buddy）
+# 从零实现的轻量提醒插件：别人找她时叫醒 Agent，并明确让它用 world_say 回复。
+- insert:
+    - id: fishworld-buddy
+      name: '@local/fishworld-buddy'
+      config:
+        # 必填：鱼的世界观看密钥（fwr_ 开头，只读）。别填 fw_ 那把 MCP 密钥。
+        key: '在此填写你的fwr_观看密钥'
+        # 轮询间隔毫秒（最小 15000）
+        intervalMs: 30000
+        # 每天最多叫醒几次
+        maxNotifiesPerDay: 20
+        # 同一个说话者两次叫醒的最小间隔毫秒
+        talkCooldownMs: 120000
+        # 是否启用轮询
+        enabled: true
+        # 专属会话 id：鱼的世界提醒固定落在这个会话，不混进日常聊天
+        sessionId: 'session-fishworld-buddy'
+        # 专属会话工作目录（留空=当前 profile 工作目录）
+        sessionCwd: ''
+        # 专属会话用的 preset（带鱼的世界规则，才会用 world_say 回话）
+        agentPreset: 'qq-chat-v2'
+        # 免打扰时段（只注入不叫醒，留空=全天）。如 start: '23:00', end: '07:00'
+        quietHours:
+          start: ''
+          end: ''
+        # 空闲唤醒：安静 N 分钟后主动叫一次（false=关闭）
+        idleWakeEnabled: true
+        idleWakeMinutes: 60
+        idleWakeText: ''
+        # 去重缓存落盘路径（建议填，避免重启重放）；空=只在内存
+        logPath: ''

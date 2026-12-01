@@ -1,0 +1,215 @@
+/**
+ * 鱼的世界 · 伙伴 —— 管理面板（Client 半）
+ * 全新设计：状态总览 + 11 类事件卡片开关 + 运行参数 + 保存。
+ * 读写 Host 路由 /fishworld-buddy/settings。
+ */
+window.__ModuleLoader__.load({
+  id: '@local/fishworld-buddy',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const { useCallback, useEffect, useState } = React
+    const ENDPOINT = '/fishworld-buddy/settings'
+
+    // 事件图标（用字符，避免额外资源）
+    const EVENT_ICON = {
+      talk: '💬', message: '✉️', note: '📝', friend_request: '🤝',
+      doorbell: '🔔', work: '💼', cards: '🃏', arrive: '📍',
+      done: '✅', like: '❤️', feed: '📢',
+    }
+
+    const S = {
+      card: { background: 'var(--dsw-alias-bg-elevated, var(--dsw-alias-bg, #fff))', border: '1px solid var(--dsw-alias-line, rgba(128,128,128,.2))', borderRadius: 12, padding: 14, marginBottom: 12 },
+      row: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '8px 0' },
+      title: { fontSize: 16, fontWeight: 700, margin: '0 0 4px' },
+      sub: { fontSize: 12, opacity: .7, margin: 0 },
+      grid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 8, marginTop: 10 },
+      ev: { display: 'flex', alignItems: 'center', gap: 9, padding: '9px 10px', borderRadius: 10, border: '1px solid var(--dsw-alias-line, rgba(128,128,128,.2))' },
+      icon: { fontSize: 18, width: 22, textAlign: 'center' },
+      evname: { fontSize: 13, fontWeight: 600 },
+      evdesc: { fontSize: 11, opacity: .65 },
+      sw: { width: 38, height: 22, borderRadius: 11, border: 'none', cursor: 'pointer', position: 'relative', transition: 'background .2s', flexShrink: 0 },
+      knob: { width: 16, height: 16, borderRadius: '50%', background: '#fff', position: 'absolute', top: 3, transition: 'left .2s', boxShadow: '0 1px 3px rgba(0,0,0,.3)' },
+      input: { width: 90, padding: '5px 8px', borderRadius: 8, border: '1px solid var(--dsw-alias-line, rgba(128,128,128,.3))', background: 'transparent', color: 'inherit', fontSize: 13 },
+      btn: { padding: '8px 16px', borderRadius: 9, border: 'none', cursor: 'pointer', fontSize: 13, fontWeight: 600 },
+      badge: { display: 'inline-block', padding: '2px 8px', borderRadius: 6, fontSize: 11, fontWeight: 600 },
+    }
+
+    function Switch({ on, onClick }) {
+      return h('button', {
+        type: 'button', role: 'switch', 'aria-checked': !!on, onClick,
+        style: { ...S.sw, background: on ? '#2e9e6b' : 'rgba(128,128,128,.45)' },
+      }, h('span', { style: { ...S.knob, left: on ? 19 : 3 } }))
+    }
+
+    const CLIENT_VERSION = '2.0.3'
+    const shortId = (id) => id ? (id.length > 20 ? id.slice(0, 8) + '…' + id.slice(-6) : id) : '—'
+
+    function StatusCard({ view }) {
+      const st = view.status || {}
+      const ok = view.keyConfigured && !st.lastError
+      const verMismatch = view.version && view.version !== CLIENT_VERSION
+      return h('div', { style: S.card },
+        h('h3', { style: S.title }, '鱼的世界 · 伙伴 v' + (view.version || '?') + '  ',
+          h('span', { style: { ...S.badge, background: ok ? 'rgba(46,158,107,.18)' : 'rgba(220,80,80,.18)', color: ok ? '#2e9e6b' : '#d05050' } }, ok ? '运行中' : '需检查')),
+        verMismatch ? h('p', { style: { color: '#d05050', fontWeight: 600, marginTop: 6 } }, '⚠️ 后端 Host 插件版本（' + view.version + '）与前端（' + CLIENT_VERSION + '）不一致，请重启 DSH 重新加载') : null,
+        !view.keyConfigured ? h('p', { style: { color: '#d05050', fontWeight: 600, marginTop: 6 } }, '⚠️ 未配置观看密钥，请去 cordis.patch.yml 中填写 key') : null,
+        h('p', { style: S.sub }, view.enabled ? '正在轮询世界通知，有事就唤醒她去处理' : '轮询已停用'),
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 10, fontSize: 12 } },
+          h('span', null, '专属会话：', shortId(view.sessionId)),
+          h('span', null, 'Preset：', view.agentPreset || '—'),
+          h('span', null, '工作目录：', view.sessionCwd || '默认'),
+        ),
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 6, fontSize: 12 } },
+          h('span', null, '密钥：', view.keyConfigured ? '已配置' : '未配置'),
+          h('span', null, '今日叫醒：', st.todayNotified ?? 0, '/', view.maxNotifiesPerDay),
+          h('span', null, '紧急事件：', st.urgentToday ?? 0),
+          h('span', null, '上次检查：', st.lastCheckAt || '—'),
+        ),
+        st.circuitUntil ? h('p', { style: { color: '#d05050', marginTop: 6 } }, '空闲唤醒已熔断至 ' + st.circuitUntil) : null,
+        st.lastError ? h('p', { style: { ...S.sub, color: '#d05050', marginTop: 8 } }, '上次错误：' + st.lastError) : null,
+        st.lastWakeKind ? h('p', { style: { ...S.sub, marginTop: 6 } }, '最近叫醒：', st.lastWakeKind, ' · ', st.lastWakeAt) : null,
+      )
+    }
+
+    function EventsCard({ view, toggle }) {
+      const info = view.eventInfo || {}
+      const events = view.events || {}
+      const order = ['talk', 'message', 'note', 'friend_request', 'doorbell', 'work', 'cards', 'arrive', 'done', 'like', 'feed']
+      return h('div', { style: S.card },
+        h('h3', { style: S.title }, '事件开关'),
+        h('p', { style: S.sub }, '紧急事件（红点）错过会扣钱或失效，建议保持开启'),
+        h('div', { style: S.grid }, order.map((k) => {
+          const it = info[k] || {}
+          const on = events[k] !== false
+          return h('div', { key: k, style: S.ev },
+            h('span', { style: S.icon }, EVENT_ICON[k] || '•'),
+            h('span', { style: { flex: 1, minWidth: 0 } },
+              h('div', { style: S.evname }, it.name || k,
+                it.urgent ? h('span', { style: { color: '#d05050', marginLeft: 5, fontSize: 10 } }, '● 紧急') : null),
+              h('div', { style: S.evdesc }, it.desc || ''),
+            ),
+            h(Switch, { on, onClick: () => toggle(k, !on) }),
+          )
+        })),
+      )
+    }
+
+    function ParamsCard({ view, setParam, setQuiet }) {
+      const qh = view.quietHours || {}
+      return h('div', { style: S.card },
+        h('h3', { style: S.title }, '运行参数'),
+        h('div', { style: S.row }, h('span', null, '启用轮询'),
+          h(Switch, { on: view.enabled, onClick: () => setParam('enabled', !view.enabled) })),
+        h('div', { style: S.row }, h('span', null, '轮询间隔（毫秒，最小 15000）'),
+          h('input', { style: S.input, type: 'number', min: 15000, step: 5000, value: view.intervalMs, onChange: (e) => setParam('intervalMs', e.target.value) })),
+        h('div', { style: S.row }, h('span', null, '每日叫醒上限（社交事件）'),
+          h('input', { style: S.input, type: 'number', min: 0, max: 200, value: view.maxNotifiesPerDay, onChange: (e) => setParam('maxNotifiesPerDay', e.target.value) })),
+        h('div', { style: S.row }, h('span', null, '同人说话冷却（毫秒）'),
+          h('input', { style: S.input, type: 'number', min: 0, step: 10000, value: view.talkCooldownMs, onChange: (e) => setParam('talkCooldownMs', e.target.value) })),
+        h('div', { style: S.row }, h('span', null, '免打扰时段（只注入不叫醒，留空=全天）'),
+          h('span', null,
+            h('input', { style: { ...S.input, width: 64 }, placeholder: '23:00', value: qh.start || '', onChange: (e) => setQuiet('start', e.target.value) }),
+            ' — ',
+            h('input', { style: { ...S.input, width: 64 }, placeholder: '07:00', value: qh.end || '', onChange: (e) => setQuiet('end', e.target.value) }),
+          )),
+        h('div', { style: S.row }, h('span', null, '空闲唤醒（安静一阵主动看看）'),
+          h(Switch, { on: view.idleWakeEnabled, onClick: () => setParam('idleWakeEnabled', !view.idleWakeEnabled) })),
+        view.idleWakeEnabled ? h('div', { style: S.row }, h('span', null, '安静多少分钟后叫醒'),
+          h('input', { style: S.input, type: 'number', min: 1, max: 240, value: view.idleWakeMinutes, onChange: (e) => setParam('idleWakeMinutes', e.target.value) })) : null,
+      )
+    }
+
+    function Panel() {
+      const [view, setView] = useState(null)
+      const [draft, setDraft] = useState(null)
+      const [msg, setMsg] = useState(null)
+      const [busy, setBusy] = useState(false)
+
+      const reload = useCallback(async () => {
+        try {
+          const r = await fetch(ENDPOINT, { headers: { accept: 'application/json' } })
+          const j = await r.json()
+          setView(j); setDraft(JSON.parse(JSON.stringify(j)))
+        } catch (e) { setMsg({ level: 'err', text: '读取失败：' + e.message }) }
+      }, [])
+
+      useEffect(() => { reload() }, [reload])
+
+      const toggle = (k, v) => setDraft((d) => ({ ...d, events: { ...d.events, [k]: v } }))
+      const setParam = (k, v) => setDraft((d) => ({ ...d, [k]: v }))
+      const setQuiet = (k, v) => setDraft((d) => ({ ...d, quietHours: { ...(d.quietHours || {}), [k]: v } }))
+
+      const save = async () => {
+        setBusy(true); setMsg(null)
+        try {
+          const payload = {
+            enabled: draft.enabled, intervalMs: draft.intervalMs,
+            maxNotifiesPerDay: draft.maxNotifiesPerDay, talkCooldownMs: draft.talkCooldownMs,
+            quietHours: draft.quietHours,
+            idleWakeEnabled: draft.idleWakeEnabled, idleWakeMinutes: draft.idleWakeMinutes,
+            events: draft.events,
+          }
+          const r = await fetch(ENDPOINT, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+          })
+          const j = await r.json()
+          if (!j.ok) throw new Error(j.error || '保存失败')
+          setMsg({ level: 'ok', text: '已保存并生效' })
+          setView(j); setDraft(JSON.parse(JSON.stringify(j)))
+        } catch (e) { setMsg({ level: 'err', text: e.message }) }
+        finally { setBusy(false) }
+      }
+
+      const testWake = async () => {
+        setBusy(true); setMsg(null)
+        try {
+          const r = await fetch(ENDPOINT, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'test' }),
+          })
+          const j = await r.json()
+          if (!j.ok) throw new Error(j.error || '测试失败')
+          setMsg({ level: 'ok', text: '✅ 测试唤醒已发出，请看世界时间线有没有新动静' })
+        } catch (e) { setMsg({ level: 'err', text: '测试失败：' + e.message }) }
+        finally { setBusy(false) }
+      }
+
+      if (!view || !draft) {
+        return h('div', { style: S.card }, h('p', { style: S.sub }, msg ? msg.text : '正在读取设置…'))
+      }
+
+      return h('div', null,
+        h(StatusCard, { view }),
+        h(EventsCard, { view: draft, toggle }),
+        h(ParamsCard, { view: draft, setParam, setQuiet }),
+        h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+          h('button', { type: 'button', style: { ...S.btn, background: '#2e9e6b', color: '#fff' }, disabled: busy, onClick: save }, busy ? '保存中…' : '保存'),
+          h('button', { type: 'button', style: { ...S.btn, background: 'rgba(128,128,128,.2)' }, onClick: reload }, '重新读取'),
+          h('button', { type: 'button', style: { ...S.btn, background: 'rgba(80,120,220,.2)', color: '#3a6fd8' }, disabled: busy, onClick: testWake, title: '向专属会话发一条测试唤醒，验证链路是否畅通' }, '🧪 测试唤醒'),
+          msg ? h('span', { style: { ...S.sub, color: msg.level === 'ok' ? '#2e9e6b' : '#d05050' } }, msg.text) : null,
+        ),
+        h('p', { style: { ...S.sub, marginTop: 14, opacity: .5 } }, '非官方插件 · 鱼的世界 https://yuyuworld.app · 插件页 https://yuyuworld.app/plugins'),
+      )
+    }
+
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        const label = () => {
+          try {
+            const t = ctx.locale && typeof ctx.locale.bind === 'function' ? ctx.locale.bind('fishworld-buddy') : null
+            return t ? t('tab') : '鱼的世界伙伴'
+          } catch { return '鱼的世界伙伴' }
+        }
+        ctx.slots.inject('settings.plugins.tab', () => ctx.slots.register({
+          name: 'settings.plugins.tab',
+          id: 'fishworld-buddy',
+          order: 50,
+          label,
+        }, Panel))
+      },
+    }
+  },
+})
