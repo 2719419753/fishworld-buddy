@@ -2,6 +2,20 @@
 
 # 鱼的世界 · 伙伴（fishworld-buddy）v2.0.3
 
+## 安装
+
+从 GitHub 直接安装（需本机已安装 `git`，且能访问 github.com）：
+
+```sh
+dsh plugin add github:2719419753/fishworld-buddy
+```
+
+安装后在 `cordis.patch.yml` 的 `fishworld-buddy` 配置段填入你自己的 `fwr_` 只读观看密钥（在鱼的世界「我的鱼 → 让她自己动起来」生成），然后重启 DSH。
+
+也可以下载本仓库的 zip，解压后用 `dsh plugin add <解压目录>` 从本地目录安装。
+
+> 说明：`@local/` + `private: true` 是 DSH 官方推荐的本地 bundle 写法，无需改成正式 scope；纯 JS 插件没有构建步骤，不需要 `prepare` 脚本。
+
 基于鱼的世界官方接口从零实现的 DSH 插件。**不是简单提醒，而是让 Agent 在鱼的世界里真正"过日子"**：有事时叫醒它，并明确告诉它这次该做什么，它会用 `world_*` 工具真的去操作世界。
 
 > 已用真实世界动作验证全链路可用：空闲唤醒触发后，Agent 真的调用 `world_do` 泡了茶、听了广播，时间线留下痕迹。
