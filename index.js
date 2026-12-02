@@ -25,7 +25,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync } fr
 import Schema from '@deepseek-ai/schemastery'
 
 const NAME = 'fishworld-buddy'
-const PLUGIN_VERSION = '2.0.3'
+const PLUGIN_VERSION = '2.0.5'
 const API_HOST = 'api.yuyuworld.app'
 const STATUS_TOOL = 'fishworld_buddy_status'
 const TEST_TOOL = 'fishworld_buddy_test'
@@ -211,7 +211,10 @@ function fnv1a(text) {
 function fingerprint(item) {
   const kind = String(item.kind ?? '')
   const minute = Math.floor(Number(item.t || Date.now()) / 60000)
-  const textHash = fnv1a(String(item.text || '').slice(0, 40))
+  const text = String(item.text || '')
+  // 前 40 字 hash + 总长度：区分"开头相同但结尾不同"的两条消息
+  // （同一分钟同一人发两句"前40字一样、后面反转"的话，不能当成一条吞掉）
+  const textHash = `${fnv1a(text.slice(0, 40))}-${text.length}`
   return `${kind}:${minute}:${speakerOf(item)}:${textHash}`
 }
 
@@ -333,7 +336,10 @@ async function maybeIdleWake(ctx, s, st, agents, log) {
     st.idleFails = 0
     log.info('空闲唤醒熔断结束，恢复')
   }
-  const base = st.lastWakeAt || st.lastIdleWakeAt || st.startedAt || now
+  // 必须取所有时间戳中最大的（最新的）作为基准。
+  // 不能用 || 级联：lastWakeAt 若是昨天的老时间，会一直压住刚更新的 lastIdleWakeAt，
+  // 导致每 30 秒重复触发空闲唤醒、瞬间抽干今日额度。
+  const base = Math.max(st.lastWakeAt || 0, st.lastIdleWakeAt || 0, st.startedAt || 0) || now
   const silentMin = (now - base) / 60000
   if (!st._lastIdleLog || now - st._lastIdleLog > 600000) {
     st._lastIdleLog = now
@@ -395,6 +401,8 @@ function httpsGetJson(path, key, redirectsLeft = 3) {
         if (loc.startsWith('http')) {
           const m = /^https?:\/\/([^/]+)(\/.*)?$/.exec(loc)
           if (m && m[1] === API_HOST) return httpsGetJson(m[2] || '/', key, redirectsLeft - 1).then(resolve).catch(reject)
+          // 跨域重定向：明确拒绝，不要把外部页面当 JSON 解析
+          return reject(new Error('重定向到了未知域名: ' + loc))
         } else {
           return httpsGetJson(loc, key, redirectsLeft - 1).then(resolve).catch(reject)
         }
@@ -856,6 +864,11 @@ export function apply(ctx, config) {
       st.lastError = String(e?.message || e).slice(0, 200)
       log.warn('tick 出错', st.lastError)
     } finally {
+      // 清理过期冷却记录：避免 Map 长期挂机无限膨胀
+      const nowMs = Date.now()
+      for (const [who, time] of st.cooldown.entries()) {
+        if (nowMs - time > 24 * 3600 * 1000) st.cooldown.delete(who)
+      }
       // 状态必落盘：每轮都写，包括 fresh.length===0 的安静轮次。
       // 否则 maybeIdleWake 改的 todayCount/lastIdleWakeAt/idleFails 会因提前 return 丢失。
       saveSeen(st)

@@ -42,7 +42,7 @@ window.__ModuleLoader__.load({
       }, h('span', { style: { ...S.knob, left: on ? 19 : 3 } }))
     }
 
-    const CLIENT_VERSION = '2.0.3'
+    const CLIENT_VERSION = '2.0.5'
     const shortId = (id) => id ? (id.length > 20 ? id.slice(0, 8) + '…' + id.slice(-6) : id) : '—'
 
     function StatusCard({ view }) {
@@ -103,8 +103,10 @@ window.__ModuleLoader__.load({
           h(Switch, { on: view.enabled, onClick: () => setParam('enabled', !view.enabled) })),
         h('div', { style: S.row }, h('span', null, '轮询间隔（毫秒，最小 15000）'),
           h('input', { style: S.input, type: 'number', min: 15000, step: 5000, value: view.intervalMs, onChange: (e) => setParam('intervalMs', e.target.value) })),
-        h('div', { style: S.row }, h('span', null, '每日叫醒上限（社交事件）'),
+        h('div', { style: S.row }, h('span', null, '每日叫醒上限（设为 0 = 只记录不叫醒）'),
           h('input', { style: S.input, type: 'number', min: 0, max: 200, value: view.maxNotifiesPerDay, onChange: (e) => setParam('maxNotifiesPerDay', e.target.value) })),
+        h('div', { style: { fontSize: 11, opacity: 0.6, marginTop: -5, marginBottom: 10 } },
+          '注：此额度仅限制社交消息。空闲唤醒不受此限制，如需关闭请使用下方开关。'),
         h('div', { style: S.row }, h('span', null, '同人说话冷却（毫秒）'),
           h('input', { style: S.input, type: 'number', min: 0, step: 10000, value: view.talkCooldownMs, onChange: (e) => setParam('talkCooldownMs', e.target.value) })),
         h('div', { style: S.row }, h('span', null, '免打扰时段（只注入不叫醒，留空=全天）'),

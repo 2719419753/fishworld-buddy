@@ -1,6 +1,6 @@
 {
   "name": "@local/fishworld-buddy",
-  "version": "2.0.3",
+  "version": "2.0.5",
   "private": true,
   "description": "鱼的世界·伙伴 v2：基于官方 /v1/notify 的提醒插件，11 类事件各有专属行动指令，叫醒固定绑定到专属会话并正确挂载 preset 与 model。生产级加固：node:https 直连绕开代理坑、cursor/额度持久化实现无缝热重启、空闲唤醒连续空转熔断、preset 失败优雅降级、指纹含正文 hash；面板含版本探针、测试唤醒按钮、会话状态展示，密钥只读不回传。已用真实世界动作验证全链路可用。",
   "type": "module",
