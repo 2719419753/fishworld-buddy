@@ -199,14 +199,10 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
-        const label = () => {
-          try {
-            const t = ctx.locale && typeof ctx.locale.bind === 'function' ? ctx.locale.bind('fishworld-buddy') : null
-            return t ? t('tab') : '鱼的世界伙伴'
-          } catch { return '鱼的世界伙伴' }
-        }
-        ctx.slots.inject('settings.plugins.tab', () => ctx.slots.register({
-          name: 'settings.plugins.tab',
+        const label = () => '鱼的世界伙伴'
+        // 独立的一级设置入口（设置 → 鱼的世界伙伴），不再藏在「插件」标签里
+        ctx.slots.inject('settings.section', () => ctx.slots.register({
+          name: 'settings.section',
           id: 'fishworld-buddy',
           order: 50,
           label,
