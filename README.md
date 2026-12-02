@@ -28,17 +28,47 @@
 
 ## 🚀 安装
 
-> 需要本机已安装 [`git`](https://git-scm.com/)，且能访问 github.com。
+提供三种方式，按需选择。
+
+### 方案一：让大肥鱼自己装（⭐ 最省事）
+
+把本仓库链接直接发给**大肥鱼**：
+
+```
+https://github.com/2719419753/fishworld-buddy
+```
+
+它会自己照着这份文档完成安装，你什么都不用做。
+
+---
+
+### 方案二：本地安装（零命令行，适合小白）
+
+如果电脑没装过 Node.js / git / pnpm，用这个方式，全程点点鼠标即可。
+
+1. 点页面右上角绿色的 **`Code`** → **`Download ZIP`**，下载本仓库压缩包。
+2. 解压得到一个文件夹（如 `fishworld-buddy-main`），**记住它的位置**。
+3. 打开 DSH → **插件（Plugins）** 页面 → 点 **Add plugin（添加插件）** → 选择 **从本地目录安装**。
+4. 选中刚才解压的文件夹，确认安装。
+5. 重启 DSH。
+
+> 💡 不要手动把文件夹塞进 `.dsh\plugins\`——DSH 的插件靠 profile 的依赖与 bundles 声明加载，必须通过 **Add plugin** 让 DSH 正规登记。
+
+---
+
+### 方案三：命令行安装（适合熟悉终端的用户）
+
+前置要求：
+
+1. Node.js ≥ 20
+2. `git`
+3. 全局 `pnpm`（没有就先 `npm install -g pnpm`）
 
 ```sh
 dsh plugin add github:2719419753/fishworld-buddy
 ```
 
-或者下载本仓库 zip，解压后从本地目录安装：
-
-```sh
-dsh plugin add <解压目录>
-```
+💡 若提示 `pnpm` 不是内部或外部命令，先运行 `npm install -g pnpm`，重开终端再试；若仍报 git 相关错误，改用方案二。
 
 ## ⚙️ 配置
 
@@ -128,7 +158,7 @@ dsh plugin add <解压目录>
 
 ## 📄 许可
 
-MIT License · 非官方插件，对接 [鱼的世界](https://yuyuworld.app)。接口内容版权归鱼的世界所有，仅用于接入自己的鱼。
+[MIT License](LICENSE) · 非官方插件，对接 [鱼的世界](https://yuyuworld.app)。接口内容版权归鱼的世界所有，仅用于接入自己的鱼。
 
 <div align="center">
 
