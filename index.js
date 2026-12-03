@@ -25,7 +25,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync } fr
 import Schema from '@deepseek-ai/schemastery'
 
 const NAME = 'fishworld-buddy'
-const PLUGIN_VERSION = '2.0.5'
+const PLUGIN_VERSION = '2.0.5.1'
 const API_HOST = 'api.yuyuworld.app'
 const STATUS_TOOL = 'fishworld_buddy_status'
 const TEST_TOOL = 'fishworld_buddy_test'
@@ -152,6 +152,11 @@ export const Config = Schema.object({
   events: Schema.object(Object.fromEntries(
     Object.keys(EVENT_INFO).map((k) => [k, Schema.boolean().default(true).description(EVENT_INFO[k].desc)])
   )).description('每类事件是否处理'),
+  // 事件定向路由（Event Routing）：把指定事件旁路投递到另一个会话（如 QQ 指令会话），
+  // 用 followup 唤醒对方，形成"在 QQ 下指令 → 世界里行动 → 回 QQ 会话汇报"的闭环。
+  routeEvents: Schema.string().default('arrive,done').description('要旁路路由到 QQ 会话的事件类型，逗号分隔（如 arrive,done）；留空=不路由'),
+  routeSessionId: Schema.string().default('').description('旁路路由的目标会话 id（QQ 私聊会话）；留空=不路由'),
+  routeWake: Schema.boolean().default(false).description('路由到 QQ 时是否唤醒：false=静默注入（默认，不乱弹）；true=followup 唤醒（下指令后会回话，但无指令也会冒话）'),
 })
 
 function isObj(v) { return v !== null && typeof v === 'object' }
@@ -236,6 +241,7 @@ function createState() {
     lastIdleWakeAt: 0,  // 空闲唤醒的上次时间
     idleFails: 0,       // 连续空闲唤醒"无新动静"次数（熔断用）
     circuitOpenUntil: 0, // 熔断截止时间
+    createError: '',    // 专属会话创建失败原因（显式上报，避免静默失败）
   }
 }
 
@@ -468,9 +474,12 @@ function buildInjectPayload(items, reason) {
  * 专属会话：鱼的世界提醒固定落在一个会话里，不混进日常聊天。
  * 优先级：活着(get) → 恢复历史(resume) → 新建(create)。
  */
-async function targetAgents(ctx, s, log) {
+async function targetAgents(ctx, s, st, log) {
   const agents = ctx.agents
-  if (!isObj(agents)) return []
+  if (!isObj(agents)) {
+    if (st) st.createError = 'agents 服务不可用'
+    return []
+  }
   const id = s.sessionId
   try {
     // 1) 会话还活着
@@ -541,11 +550,18 @@ async function targetAgents(ctx, s, log) {
         ...(setup ? { setup } : {}),
       })
       log?.info?.('已新建专属会话（preset=' + (meta.agentPreset || '无') + '，setup=' + (setup ? '有' : '无') + '，model=' + (agentOptions ? '有' : '无') + '）', id)
-      if (!created) return []
+      if (!created) {
+        if (st) st.createError = 'agents.create 未返回会话（检查默认模型/工作目录/权限）'
+        return []
+      }
       if (created.agent) return [created.agent]
       return [created]
     }
-  } catch (e) { log?.warn?.('专属会话获取失败', String(e)) }
+    if (st) st.createError = '无法创建或恢复专属会话（检查 agents 能力）'
+  } catch (e) {
+    log?.warn?.('专属会话获取失败', String(e))
+    if (st) st.createError = String(e?.message || e).slice(0, 160)
+  }
   return []
 }
 
@@ -557,12 +573,50 @@ async function callAgent(agent, method, payload) {
 }
 
 /**
+ * 事件定向路由（Event Routing）：把指定事件旁路投递到 QQ 指令会话，
+ * 用 followup 唤醒对方 Agent——形成"在 QQ 下指令 → 世界里行动 → 回 QQ 汇报"的闭环。
+ * 异步旁路，不阻塞主轮询与游标推进；失败只记日志。
+ */
+async function routeEventsToChat(ctx, s, items, log) {
+  if (!s.routeSessionId || s.routeEvents.size === 0) return
+  const matched = items.filter((it) => s.routeEvents.has(String(it.kind || '')))
+  if (matched.length === 0) return
+
+  // 拿目标会话：活着(get) → 恢复(resume)
+  let target = null
+  try {
+    const agents = ctx.agents
+    if (isObj(agents)) {
+      target = typeof agents.get === 'function' ? agents.get(s.routeSessionId) : null
+      if (!target && typeof agents.resume === 'function') {
+        try {
+          const r = await agents.resume({ resumeSessionId: s.routeSessionId })
+          target = r?.agent || r || null
+        } catch {}
+      }
+    }
+  } catch (e) { log.warn('路由目标会话获取失败: ' + String(e?.message || e).slice(0, 120)) }
+  if (!target) { log.warn(`路由目标会话 ${s.routeSessionId} 不可用，跳过`); return }
+
+  // 合并正文，带明确指令让 QQ Agent 知道"她已完成动作，可以回复主人"
+  const lines = matched.map((it) => `【小鱼动态·${it.kind}】${it.time ? it.time + ' ' : ''}${it.text || ''}`)
+  const text = lines.join('\n')
+    + '\n\n（这是插件从鱼的世界旁路推送的：如果主人在 QQ 里刚让你去做这件事，现在可以自然地回一句"到啦/做好了"之类，像真人汇报进度；没人问就安静，别硬凑。）'
+  const payload = { id: randomUUID(), role: 'user', content: [{ type: 'text', text }], source: { kind: 'fish-world' } }
+  const method = s.routeWake ? 'followup' : 'inject'
+  try {
+    await callAgent(target, method, payload)
+    log.info(`事件路由成功：${matched.length} 条 → ${s.routeSessionId}（${method}）`)
+  } catch (e) { log.warn(`事件路由 ${method} 失败: ` + String(e?.message || e).slice(0, 160)) }
+}
+
+/**
  * 测试唤醒：向专属会话发一条明确的测试 followup，
  * 直接验证"会话 + preset + model + MCP 工具"是否全部畅通。
  * Agent 收到后应调 world_now 看一眼并记一条动作，用户可据此判断链路是否通。
  */
 async function runTestWake(ctx, s, log) {
-  const agents = await targetAgents(ctx, s, log)
+  const agents = await targetAgents(ctx, s, null, log)
   if (agents.length === 0) return { ok: false, message: '拿不到专属会话' }
   const text = '【鱼的世界·测试唤醒】这是一条测试消息，不是主人说话。请验证链路：用 mcp__fish-world__world_now 看一眼你此刻在哪、在做什么，然后照常收尾即可（不用回复主人、不用发动态）。如果你能看到这条并执行 world_now，说明会话、preset、model、MCP 工具都正常。'
   const payload = { id: randomUUID(), role: 'user', content: [{ type: 'text', text }], source: { kind: 'fish-world' } }
@@ -597,6 +651,9 @@ export function apply(ctx, config) {
     idleWakeText: String(config?.idleWakeText || ''),
     logPath: String(config?.logPath || ''),
     events: ev,
+    routeEvents: new Set(String(config?.routeEvents ?? 'arrive,done').split(',').map((x) => x.trim()).filter(Boolean)),
+    routeSessionId: String(config?.routeSessionId || ''),
+    routeWake: config?.routeWake === true,
   }
   const st = createState()
   const log = logger(ctx, s.logPath)
@@ -627,6 +684,7 @@ export function apply(ctx, config) {
       lastWakeKind: st.lastWakeKind,
       idleFails: st.idleFails,
       circuitUntil: st.circuitOpenUntil ? fmtTime(st.circuitOpenUntil) : '',
+      createError: st.createError,
     })
     const def = {
       name: STATUS_TOOL,
@@ -653,6 +711,7 @@ export function apply(ctx, config) {
             lastWakeKind: { type: 'string', description: '最近事件类型' },
             idleFails: { type: 'number', description: '空闲唤醒连续空转次数' },
             circuitUntil: { type: 'string', description: '熔断截止时间' },
+            createError: { type: 'string', description: '专属会话创建失败原因' },
           },
           additionalProperties: false,
         },
@@ -668,6 +727,7 @@ export function apply(ctx, config) {
             `最近叫醒：${value.lastWakeAt || '(还没有)'}`,
             value.lastWakeKind ? `最近事件：${value.lastWakeKind}` : '',
             value.circuitUntil ? `空闲唤醒熔断至 ${value.circuitUntil}` : '',
+            value.createError ? `⚠ 专属会话创建失败：${value.createError}` : '',
             value.lastError ? `上次错误：${value.lastError}` : '上次错误：无',
           ].filter(Boolean)
           return lines.join('\n')
@@ -770,11 +830,12 @@ export function apply(ctx, config) {
 
       // 3) 目标会话 + 空闲唤醒。
       const now = Date.now()
-      const agents = await targetAgents(ctx, s, log)
+      const agents = await targetAgents(ctx, s, st, log)
       if (agents.length === 0) {
         log.warn('没有目标会话，事件未投递，cursor 保持不动以便下轮重试')
         return
       }
+      st.createError = '' // 成功拿到目标会话，清空历史创建错误
       await maybeIdleWake(ctx, s, st, agents, log)
 
       if (fresh.length === 0) {
@@ -812,6 +873,7 @@ export function apply(ctx, config) {
       }
 
       let allDelivered = true
+      const deliveredItems = []   // 只收集真正投递成功的事件，供路由使用（避免失败重试时重复轰炸 QQ）
       // 只注入的：每个 agent 都成功才算这条送达
       for (const { it, fp, reason } of injectItems) {
         let ok = true
@@ -819,7 +881,7 @@ export function apply(ctx, config) {
           try { await callAgent(a, 'inject', buildInjectPayload([it], reason)) }
           catch { ok = false }
         }
-        if (ok) st.seen.add(fp)       // 投递成功才标记
+        if (ok) { st.seen.add(fp); deliveredItems.push(it) }  // 投递成功才标记 + 收集
         else allDelivered = false
       }
 
@@ -849,7 +911,7 @@ export function apply(ctx, config) {
             const who = speakerOf(it)
             if (who) st.cooldown.set(who, now)
           }
-          for (const { fp } of wakeItems) st.seen.add(fp)  // 成功才标记
+          for (const { fp, it } of wakeItems) { st.seen.add(fp); deliveredItems.push(it) }  // 成功才标记 + 收集
           log.info(`叫醒：${wakeItems.length} 条 (${st.lastWakeKind})`)
         } else {
           allDelivered = false
@@ -859,6 +921,12 @@ export function apply(ctx, config) {
       // 【cursor 只在投递全成功后推进】有失败就保持原 cursor，下轮重拉靠 seen 去重
       if (allDelivered && nextCursor) st.cursor = nextCursor
       else if (!allDelivered) log.warn('本轮有事件投递失败，cursor 保持不动，下轮重试')
+
+      // 事件定向路由：异步旁路，void 不 await，绝不阻塞主轮询与游标。
+      // 排除路由目标 == 专属会话自身，避免同一事件在该会话被投两次。
+      if (s.routeSessionId && s.routeSessionId !== s.sessionId && s.routeEvents.size > 0) {
+        void routeEventsToChat(ctx, s, deliveredItems, log)
+      }
 
     } catch (e) {
       st.lastError = String(e?.message || e).slice(0, 200)
@@ -909,6 +977,9 @@ function settingsView(s, st) {
     idleWakeEnabled: s.idleWakeEnabled,
     idleWakeMinutes: s.idleWakeMinutes,
     idleWakeText: s.idleWakeText,
+    routeEvents: [...s.routeEvents].join(','),
+    routeSessionId: s.routeSessionId,
+    routeWake: s.routeWake,
     events: { ...s.events },
     eventInfo: EVENT_INFO,
     status: {
@@ -921,6 +992,7 @@ function settingsView(s, st) {
       lastWakeKind: st.lastWakeKind,
       idleFails: st.idleFails,
       circuitUntil: st.circuitOpenUntil ? fmtTime(st.circuitOpenUntil) : '',
+      createError: st.createError,
     },
   }
 }
@@ -992,6 +1064,12 @@ async function handleSettings(req, res, ctx, s, st, log) {
     s.idleWakeMinutes = v; patch.idleWakeMinutes = v
   }
   if (typeof input.idleWakeText === 'string') { s.idleWakeText = input.idleWakeText; patch.idleWakeText = input.idleWakeText }
+  if (typeof input.routeEvents === 'string') {
+    s.routeEvents = new Set(input.routeEvents.split(',').map((x) => x.trim()).filter(Boolean))
+    patch.routeEvents = input.routeEvents
+  }
+  if (typeof input.routeSessionId === 'string') { s.routeSessionId = input.routeSessionId; patch.routeSessionId = input.routeSessionId }
+  if (typeof input.routeWake === 'boolean') { s.routeWake = input.routeWake; patch.routeWake = input.routeWake }
   if (isObj(input.events)) {
     for (const k of Object.keys(EVENT_INFO)) {
       if (typeof input.events[k] === 'boolean') { s.events[k] = input.events[k]; patch.events = patch.events || {}; patch.events[k] = input.events[k] }

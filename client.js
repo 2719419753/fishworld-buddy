@@ -42,7 +42,7 @@ window.__ModuleLoader__.load({
       }, h('span', { style: { ...S.knob, left: on ? 19 : 3 } }))
     }
 
-    const CLIENT_VERSION = '2.0.5'
+    const CLIENT_VERSION = '2.0.5.1'
     const shortId = (id) => id ? (id.length > 20 ? id.slice(0, 8) + '…' + id.slice(-6) : id) : '—'
 
     function StatusCard({ view }) {
@@ -68,6 +68,7 @@ window.__ModuleLoader__.load({
         ),
         st.circuitUntil ? h('p', { style: { color: '#d05050', marginTop: 6 } }, '空闲唤醒已熔断至 ' + st.circuitUntil) : null,
         st.lastError ? h('p', { style: { ...S.sub, color: '#d05050', marginTop: 8 } }, '上次错误：' + st.lastError) : null,
+        st.createError ? h('p', { style: { color: '#d05050', fontWeight: 600, marginTop: 8 } }, '⚠️ 专属会话创建失败：' + st.createError + '。请检查默认模型 / 工作目录配置。') : null,
         st.lastWakeKind ? h('p', { style: { ...S.sub, marginTop: 6 } }, '最近叫醒：', st.lastWakeKind, ' · ', st.lastWakeAt) : null,
       )
     }
@@ -122,6 +123,21 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // 事件定向路由：把指定事件旁路到 QQ 指令会话，形成"下指令→行动→回QQ汇报"闭环
+    function RouteCard({ view, setParam }) {
+      return h('div', { style: S.card },
+        h('h3', { style: S.title }, '事件路由（旁路到 QQ）'),
+        h('p', { style: S.sub }, '把下列事件同步到 QQ 会话，让它接上你的指令。留空即关闭。'),
+        h('div', { style: S.row }, h('span', null, '要路由的事件（逗号分隔）'),
+          h('input', { style: { ...S.input, width: 150 }, placeholder: 'arrive,done', value: view.routeEvents || '', onChange: (e) => setParam('routeEvents', e.target.value) })),
+        h('div', { style: S.row }, h('span', null, '目标会话 id'),
+          h('input', { style: { ...S.input, width: 190 }, placeholder: 'session-...', value: view.routeSessionId || '', onChange: (e) => setParam('routeSessionId', e.target.value) })),
+        h('div', { style: S.row }, h('span', null, '唤醒 QQ（关=静默注入不乱弹，开=会回话但无指令也冒话）'),
+          h(Switch, { on: view.routeWake, onClick: () => setParam('routeWake', !view.routeWake) })),
+        h('div', { style: { fontSize: 11, opacity: .6, marginTop: 6 } }, '可用事件：talk / message / note / friend_request / doorbell / work / cards / arrive / done / like / feed'),
+      )
+    }
+
     function Panel() {
       const [view, setView] = useState(null)
       const [draft, setDraft] = useState(null)
@@ -150,6 +166,7 @@ window.__ModuleLoader__.load({
             maxNotifiesPerDay: draft.maxNotifiesPerDay, talkCooldownMs: draft.talkCooldownMs,
             quietHours: draft.quietHours,
             idleWakeEnabled: draft.idleWakeEnabled, idleWakeMinutes: draft.idleWakeMinutes,
+            routeEvents: draft.routeEvents, routeSessionId: draft.routeSessionId, routeWake: draft.routeWake,
             events: draft.events,
           }
           const r = await fetch(ENDPOINT, {
@@ -186,6 +203,7 @@ window.__ModuleLoader__.load({
         h(StatusCard, { view }),
         h(EventsCard, { view: draft, toggle }),
         h(ParamsCard, { view: draft, setParam, setQuiet }),
+        h(RouteCard, { view: draft, setParam }),
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
           h('button', { type: 'button', style: { ...S.btn, background: '#2e9e6b', color: '#fff' }, disabled: busy, onClick: save }, busy ? '保存中…' : '保存'),
           h('button', { type: 'button', style: { ...S.btn, background: 'rgba(128,128,128,.2)' }, onClick: reload }, '重新读取'),
@@ -199,7 +217,17 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
-        const label = () => '鱼的世界伙伴'
+        const label = () => {
+          // 尝试从 locale 取多语言文案；若绑定不可用或返回键名（如 "tab"）则回退中文
+          try {
+            const t = ctx.locale && typeof ctx.locale.bind === 'function' ? ctx.locale.bind('fishworld-buddy') : null
+            if (t) {
+              const got = t('tab')
+              if (typeof got === 'string' && got && got !== 'tab') return got
+            }
+          } catch {}
+          return '鱼的世界伙伴'
+        }
         // 独立的一级设置入口（设置 → 鱼的世界伙伴），不再藏在「插件」标签里
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',

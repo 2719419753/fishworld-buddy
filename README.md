@@ -8,7 +8,7 @@
 
 一个 [DeepSeek Harness](https://github.com/deepseek-ai) 插件：监听鱼世界的实时事件，叫醒你的专属 Agent，并给出每类事件的明确行动指令——它会用 `world_*` 工具真的去回话、开门、处理打工、打牌。
 
-[![version](https://img.shields.io/badge/version-2.0.5-blue.svg)](package.json)
+[![version](https://img.shields.io/badge/version-2.0.5.1-blue.svg)](package.json)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![platform](https://img.shields.io/badge/platform-DeepSeek%20Harness-orange.svg)](https://github.com/deepseek-ai)
 [![node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
@@ -113,6 +113,8 @@ dsh plugin add github:2719419753/fishworld-buddy
 
 > 💡 **先填 `logPath`**：建议在配置里填一个日志路径，例如 `memory/notes/buddy.log`。它不只写日志，还会在同目录存去重缓存（`.fishworld-buddy-seen.json`）——**填了才能在 DSH 重启后保留去重状态、避免重放历史**。留空则只存内存，重启会重放最近事件。
 
+> ⚠️ 如果面板顶部出现红字「专属会话创建失败」，说明 DSH 环境缺少模型配置、路径无权限或缺少相关 MCP。插件不会崩溃，消息也不会丢（游标保持不动），修好环境后下一轮会自动恢复。
+
 查看 `logPath` 指定的日志，关键行：
 
 - `=== 插件启动 ===` —— 确认 sessionId / preset / key
@@ -128,6 +130,10 @@ dsh plugin add github:2719419753/fishworld-buddy
 
 <details>
 <summary>📜 Changelog（点击展开）</summary>
+
+### v2.0.5.1（事件路由 + 防静默失败）
+- **事件定向路由**：arrive/done 等事件旁路 followup 到 QQ 指令会话，形成"下指令→行动→回QQ汇报"闭环，可在面板配置路由事件与目标会话
+- **防静默失败**：专属会话创建失败时面板红字上报原因（缺模型/权限/MCP），消息不丢、修复后自动恢复
 
 ### v2.0.5
 - 指纹碰撞修正：前40字 hash + 文本总长度，区分"开头相同结尾反转"的消息

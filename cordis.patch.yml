@@ -9,7 +9,7 @@
         # 轮询间隔毫秒（最小 15000）
         intervalMs: 30000
         # 每天最多叫醒几次
-        maxNotifiesPerDay: 200
+        maxNotifiesPerDay: 20
         # 同一个说话者两次叫醒的最小间隔毫秒
         talkCooldownMs: 120000
         # 是否启用轮询
@@ -26,7 +26,7 @@
           end: ''
         # 空闲唤醒：安静 N 分钟后主动叫一次（false=关闭）
         idleWakeEnabled: true
-        idleWakeMinutes: 40
+        idleWakeMinutes: 60
         idleWakeText: ''
         # 去重缓存落盘路径（建议填，避免重启重放）；空=只在内存
         logPath: ''
