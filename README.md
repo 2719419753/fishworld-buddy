@@ -8,7 +8,7 @@
 
 一个 [DeepSeek Harness](https://github.com/deepseek-ai) 插件：监听鱼世界的实时事件，叫醒你的专属 Agent，并给出每类事件的明确行动指令——它会用 `world_*` 工具真的去回话、开门、处理打工、打牌。
 
-[![version](https://img.shields.io/badge/version-2.0.5.1-blue.svg)](package.json)
+[![version](https://img.shields.io/badge/version-2.0.6-blue.svg)](package.json)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![platform](https://img.shields.io/badge/platform-DeepSeek%20Harness-orange.svg)](https://github.com/deepseek-ai)
 [![node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
@@ -131,7 +131,7 @@ dsh plugin add github:2719419753/fishworld-buddy
 <details>
 <summary>📜 Changelog（点击展开）</summary>
 
-### v2.0.5.1（事件路由 + 防静默失败）
+### v2.0.6（事件路由 + 防静默失败）
 - **事件定向路由**：arrive/done 等事件旁路 followup 到 QQ 指令会话，形成"下指令→行动→回QQ汇报"闭环，可在面板配置路由事件与目标会话
 - **防静默失败**：专属会话创建失败时面板红字上报原因（缺模型/权限/MCP），消息不丢、修复后自动恢复
 

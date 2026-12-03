@@ -42,7 +42,7 @@ window.__ModuleLoader__.load({
       }, h('span', { style: { ...S.knob, left: on ? 19 : 3 } }))
     }
 
-    const CLIENT_VERSION = '2.0.5.1'
+    const CLIENT_VERSION = '2.0.6'
     const shortId = (id) => id ? (id.length > 20 ? id.slice(0, 8) + '…' + id.slice(-6) : id) : '—'
 
     function StatusCard({ view }) {
