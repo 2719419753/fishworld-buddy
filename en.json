@@ -1,7 +1,0 @@
-{
-  "meta": {
-    "title": "Fish World Buddy",
-    "description": "Watches 11 Fish World event kinds (talk, message, note, friend request, doorbell, work, cards and more), wakes a fixed dedicated session with clear per-event action instructions, and offers quiet hours, idle wake-up, per-event toggles and a status overview."
-  },
-  "tab": "Fish World Buddy"
-}
