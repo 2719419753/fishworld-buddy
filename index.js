@@ -22,10 +22,11 @@
 import { randomUUID } from 'node:crypto'
 import https from 'node:https'
 import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs'
+import path from 'node:path'
 import Schema from '@deepseek-ai/schemastery'
 
 const NAME = 'fishworld-buddy'
-const PLUGIN_VERSION = '2.0.6'
+const PLUGIN_VERSION = '2.1.0'
 const API_HOST = 'api.yuyuworld.app'
 const STATUS_TOOL = 'fishworld_buddy_status'
 const TEST_TOOL = 'fishworld_buddy_test'
@@ -146,6 +147,7 @@ export const Config = Schema.object({
   // 空闲唤醒：安静 N 分钟后主动叫一次
   idleWakeEnabled: Schema.boolean().default(false).description('是否启用空闲唤醒'),
   idleWakeMinutes: Schema.number().default(60).description('安静多少分钟后主动叫醒（1-240）'),
+  peakHoursEnabled: Schema.boolean().default(false).description('峰谷模式：工作日9-12/14-18点跳过空闲唤醒省钱（默认关）'),
   idleWakeText: Schema.string().default('').description('空闲唤醒注入的话（空=用默认）'),
   // 去重缓存落盘路径（空=只内存）。建议填，避免重启重放
   logPath: Schema.string().default('').description('日志文件路径；同目录的 .fishworld-buddy-seen.json 存去重缓存'),
@@ -155,7 +157,7 @@ export const Config = Schema.object({
   // 事件定向路由（Event Routing）：把指定事件旁路投递到另一个会话（如 QQ 指令会话），
   // 用 followup 唤醒对方，形成"在 QQ 下指令 → 世界里行动 → 回 QQ 会话汇报"的闭环。
   routeEvents: Schema.string().default('arrive,done').description('要旁路路由到 QQ 会话的事件类型，逗号分隔（如 arrive,done）；留空=不路由'),
-  routeSessionId: Schema.string().default('').description('旁路路由的目标会话 id（QQ 私聊会话）；留空=不路由'),
+  routeSessionId: Schema.string().default('session-d506b571-e0c8-43b0-b306-ff5b25b7e5fc').description('旁路路由的目标会话 id（QQ 私聊会话）；留空=不路由'),
   routeWake: Schema.boolean().default(false).description('路由到 QQ 时是否唤醒：false=静默注入（默认，不乱弹）；true=followup 唤醒（下指令后会回话，但无指令也会冒话）'),
 })
 
@@ -242,6 +244,10 @@ function createState() {
     idleFails: 0,       // 连续空闲唤醒"无新动静"次数（熔断用）
     circuitOpenUntil: 0, // 熔断截止时间
     createError: '',    // 专属会话创建失败原因（显式上报，避免静默失败）
+    loggedErrors: {},   // 错误日志去重：同一错误只写一次，消失后重置（不落盘语义）
+    failCount: 0,       // 连续网络失败次数（指数退避用）
+    recentEvents: [],   // 最近动态（面板展示，最近 5 条 {time,text}）
+    unknownKinds: {},   // 未知事件类型收集（新玩法告警）
   }
 }
 
@@ -314,6 +320,55 @@ function isQuietNow(qh) {
   return a < b ? (now >= a && now < b) : (now >= a || now < b) // 跨午夜
 }
 
+// 峰谷模式（原版 3.3.0 借鉴）：工作日 9-12 / 14-18 点为 DeepSeek 高价时段。
+// 只拦空闲唤醒，不影响真实事件叫醒；默认关闭（peakHoursEnabled=false）。
+function isPeakNow() {
+  const d = new Date()
+  const day = d.getDay()
+  if (day === 0 || day === 6) return false // 周末不算高峰
+  const h = d.getHours() + d.getMinutes() / 60
+  return (h >= 9 && h < 12) || (h >= 14 && h < 18)
+}
+
+// 最近动态：成功投递的事件记一笔，保留最近 5 条，供面板展示。
+function pushRecent(st, it) {
+  try {
+    const d = new Date()
+    const hhmm = `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`
+    const name = EVENT_INFO[String(it?.kind || '')]?.name || String(it?.kind || '事件')
+    const text = String(it?.text || '').replace(/\s+/g, ' ').slice(0, 30)
+    st.recentEvents = st.recentEvents || []
+    st.recentEvents.unshift({ time: hhmm, text: name + (text ? '·' + text : '') })
+    if (st.recentEvents.length > 5) st.recentEvents.length = 5
+  } catch {}
+}
+
+// 错误日志去重：同一个 key 只 warn 一次，恢复（msg 为空）时清掉，避免 30s 一轮刷屏。
+function warnOnce(st, key, msg) {
+  if (!msg) { delete st.loggedErrors?.[key]; return }
+  if (st.loggedErrors?.[key]) return
+  if (st.loggedErrors) st.loggedErrors[key] = true
+}
+
+// 流水落盘（原版 3.3.0 recordFacts 借鉴）：把 arrive/done 等日常流水 append 到
+// <logPath目录>/memory/notes/海湾城-事实-YYYY-MM-DD.md，相当于小鱼的日记。
+// 这是【额外】写入，不影响原有的 inject + 事件路由（QQ 汇报闭环保持不变）。
+function recordFact(logPath, it) {
+  try {
+    if (!logPath) return
+    const d = new Date()
+    const day = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`
+    const dir = path.join(path.dirname(logPath), 'memory', 'notes')
+    mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, `海湾城-事实-${day}.md`)
+    const hhmm = `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`
+    const text = String(it?.text || '').replace(/\s+/g, ' ').slice(0, 200)
+    const who = speakerOf(it) ? `（#${speakerOf(it)}）` : ''
+    const line = `- ${hhmm} ${String(it?.kind || '事件')}${who}：${text}\n`
+    appendFileSync(file, line, 'utf8')
+  } catch {}
+}
+
 // ── 空闲唤醒 payload ──────────────────────────────────────────────────────
 function buildIdlePayload(text) {
   return {
@@ -332,6 +387,7 @@ function buildIdlePayload(text) {
  */
 async function maybeIdleWake(ctx, s, st, agents, log) {
   if (!s.idleWakeEnabled) return
+  if (s.peakHoursEnabled && isPeakNow()) { log.info('空闲唤醒跳过：峰谷模式·高峰时段'); return }
   if (isQuietNow(s.quietHours)) return
   const now = Date.now()
   // 熔断中：跳过所有空闲唤醒，直到冷却结束
@@ -554,8 +610,19 @@ async function targetAgents(ctx, s, st, log) {
         if (st) st.createError = 'agents.create 未返回会话（检查默认模型/工作目录/权限）'
         return []
       }
-      if (created.agent) return [created.agent]
-      return [created]
+      // 新建会话后写一条"报到"消息：让它在 GUI 会话列表里可见（否则空会话看不到）。
+      // 用 inject 静默注入，不唤醒 Agent，只是留下一条可辨识的开场事件。
+      const createdAgent = created.agent || created
+      try {
+        await callAgent(createdAgent, 'inject', {
+          id: randomUUID(),
+          role: 'user',
+          content: [{ type: 'text', text: '🐋 鱼的世界伙伴已接入这个会话。这里专门接收世界里的事件（有人找你、打工、门铃、动态等），我会在这里过日子。' }],
+          source: { kind: 'fish-world' },
+        })
+        log.info('已向新会话写入报到消息')
+      } catch (e) { log.warn('报到消息写入失败: ' + String(e?.message || e).slice(0, 100)) }
+      return [createdAgent]
     }
     if (st) st.createError = '无法创建或恢复专属会话（检查 agents 能力）'
   } catch (e) {
@@ -565,11 +632,21 @@ async function targetAgents(ctx, s, st, log) {
   return []
 }
 
+// 防挂机卡死：callAgent 加超时竞速。timer 必须 clearTimeout，否则每次调用都留一个定时器，
+// 长期挂机会累积。超时只让本次投递失败（走重试），不阻塞 tick/busy。
+const AGENT_CALL_TIMEOUT_MS = 15000
 async function callAgent(agent, method, payload) {
   const fn = agent?.[method]
   if (typeof fn !== 'function') throw new Error(`agent.${method} 不可用`)
   const r = fn.call(agent, payload)
-  if (isObj(r) && typeof r.then === 'function') await r
+  if (isObj(r) && typeof r.then === 'function') {
+    let timer
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`callAgent 超时 ${method} (${AGENT_CALL_TIMEOUT_MS}ms)`)), AGENT_CALL_TIMEOUT_MS)
+    })
+    try { await Promise.race([r, timeout]) }
+    finally { clearTimeout(timer) }
+  }
 }
 
 /**
@@ -647,12 +724,13 @@ export function apply(ctx, config) {
       end: String(config?.quietHours?.end || ''),
     },
     idleWakeEnabled: config?.idleWakeEnabled === true,
+    peakHoursEnabled: config?.peakHoursEnabled === true,
     idleWakeMinutes: Math.max(1, Math.min(240, Number(config?.idleWakeMinutes) || 60)),
     idleWakeText: String(config?.idleWakeText || ''),
     logPath: String(config?.logPath || ''),
     events: ev,
     routeEvents: new Set(String(config?.routeEvents ?? 'arrive,done').split(',').map((x) => x.trim()).filter(Boolean)),
-    routeSessionId: String(config?.routeSessionId || ''),
+    routeSessionId: String(config?.routeSessionId || 'session-d506b571-e0c8-43b0-b306-ff5b25b7e5fc'),
     routeWake: config?.routeWake === true,
   }
   const st = createState()
@@ -784,6 +862,11 @@ export function apply(ctx, config) {
 
   if (!s.enabled) { log.info('disabled by config'); return }
   if (!s.key) { log.warn('key 未配置，不轮询'); return }
+  // 安全防呆（原版 3.3.0 借鉴）：fw_ 是能替鱼做事/花钱的 MCP 操作密钥，拒绝使用。
+  if (String(s.key).startsWith('fw_')) {
+    st.lastError = '只接受 fwr_ 开头的只读观看密钥；fw_ 是能替鱼做事、花钱的 MCP 密钥，已拒绝使用'
+    log.warn(st.lastError); return
+  }
 
   let busy = false
   // 定时器句柄挂到 s 上，让面板改 intervalMs 时能重排（handleSettings 拿得到 s）。
@@ -808,7 +891,23 @@ export function apply(ctx, config) {
       const nextCursor = (typeof data.cursor === 'string' && data.cursor) ? data.cursor : ''
       st.lastCheckAt = Date.now()
       st.lastError = ''
+      st.loggedErrors = {}  // 本轮成功：错误已恢复，允许下次再报（日志去重重置）
+      // 指数退避恢复：请求成功即清零失败计数， polls 间隔回到面板设定值
+      if (st.failCount > 0) { st.failCount = 0; s.rescheduleTimer(s.intervalMs) }
       const items = Array.isArray(data.items) ? data.items : []
+
+      // 未知 kind 告警：鱼的世界若新增事件类型，避免悄悄漏掉新玩法
+      for (const it of items) {
+        const k = String(it?.kind || '')
+        if (k && !EVENT_INFO[k]) {
+          st.unknownKinds = st.unknownKinds || {}
+          if (!st.unknownKinds[k]) {
+            st.unknownKinds[k] = { firstSeen: Date.now(), count: 0 }
+            log.warn(`发现未知事件类型：${k}（鱼的世界可能新增了玩法，建议加到 EVENT_INFO）`)
+          }
+          st.unknownKinds[k].count += 1
+        }
+      }
 
       // 本地日归零
       const dk = dayKey(Date.now())
@@ -819,7 +918,8 @@ export function apply(ctx, config) {
       for (const it of items) {
         if (!isObj(it)) continue
         const kind = String(it.kind ?? '')
-        if (!WAKE_KINDS.has(kind)) continue
+        // 未知 kind 不再丢弃：鱼世界出新玩法时放行，落入下方"日常流水"分支静默注入，
+      // 既不瞎叫醒，也不会漏掉（面板另有 unknownKinds 告警提示）。
         if (s.events[kind] === false) continue   // 面板关掉的事件不处理
         const fp = fingerprint(it)
         if (st.seen.has(fp)) continue
@@ -881,7 +981,11 @@ export function apply(ctx, config) {
           try { await callAgent(a, 'inject', buildInjectPayload([it], reason)) }
           catch { ok = false }
         }
-        if (ok) { st.seen.add(fp); deliveredItems.push(it) }  // 投递成功才标记 + 收集
+        if (ok) {
+          st.seen.add(fp); deliveredItems.push(it); pushRecent(st, it)  // 投递成功才标记 + 收集
+          // 流水落盘：只在投递成功后写日记，避免失败重试时 .md 出现重复记录
+          if (reason === '日常流水') recordFact(s.logPath, it)
+        }
         else allDelivered = false
       }
 
@@ -911,7 +1015,7 @@ export function apply(ctx, config) {
             const who = speakerOf(it)
             if (who) st.cooldown.set(who, now)
           }
-          for (const { fp, it } of wakeItems) { st.seen.add(fp); deliveredItems.push(it) }  // 成功才标记 + 收集
+          for (const { fp, it } of wakeItems) { st.seen.add(fp); deliveredItems.push(it); pushRecent(st, it) }  // 成功才标记 + 收集
           log.info(`叫醒：${wakeItems.length} 条 (${st.lastWakeKind})`)
         } else {
           allDelivered = false
@@ -930,7 +1034,15 @@ export function apply(ctx, config) {
 
     } catch (e) {
       st.lastError = String(e?.message || e).slice(0, 200)
-      log.warn('tick 出错', st.lastError)
+      // 日志去重：同类网络错误只写一次（如 ECONNRESET 每30秒刷屏），恢复后重置
+      warnOnce(st, 'tick:' + st.lastError, 'tick 出错 ' + st.lastError)
+      // 指数退避：连续失败 3 次后把轮询间隔拉到 2 分钟（只在跨阈值时重排一次），
+      // 避免断网时每 30 秒死磕；请求成功会立即恢复（见 try 开头 failCount 清零）。
+      st.failCount = (st.failCount || 0) + 1
+      if (st.failCount === 3) {
+        log.warn('连续失败 3 次，轮询间隔临时拉长到 120 秒（退避）')
+        s.rescheduleTimer(120000)
+      }
     } finally {
       // 清理过期冷却记录：避免 Map 长期挂机无限膨胀
       const nowMs = Date.now()
@@ -975,6 +1087,7 @@ function settingsView(s, st) {
     talkCooldownMs: s.talkCooldownMs,
     quietHours: { ...s.quietHours },
     idleWakeEnabled: s.idleWakeEnabled,
+    peakHoursEnabled: s.peakHoursEnabled,
     idleWakeMinutes: s.idleWakeMinutes,
     idleWakeText: s.idleWakeText,
     routeEvents: [...s.routeEvents].join(','),
@@ -993,6 +1106,9 @@ function settingsView(s, st) {
       idleFails: st.idleFails,
       circuitUntil: st.circuitOpenUntil ? fmtTime(st.circuitOpenUntil) : '',
       createError: st.createError,
+      recentEvents: Array.isArray(st.recentEvents) ? st.recentEvents.slice(0, 5) : [],
+      unknownKinds: st.unknownKinds || {},
+      failCount: st.failCount || 0,
     },
   }
 }
@@ -1059,6 +1175,7 @@ async function handleSettings(req, res, ctx, s, st, log) {
     patch.quietHours = { ...s.quietHours }
   }
   if (typeof input.idleWakeEnabled === 'boolean') { s.idleWakeEnabled = input.idleWakeEnabled; patch.idleWakeEnabled = input.idleWakeEnabled }
+  if (typeof input.peakHoursEnabled === 'boolean') { s.peakHoursEnabled = input.peakHoursEnabled; patch.peakHoursEnabled = input.peakHoursEnabled }
   if (input.idleWakeMinutes !== undefined) {
     const v = Math.max(1, Math.min(240, Number(input.idleWakeMinutes) || 60))
     s.idleWakeMinutes = v; patch.idleWakeMinutes = v

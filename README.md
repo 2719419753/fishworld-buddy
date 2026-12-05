@@ -8,7 +8,7 @@
 
 一个 [DeepSeek Harness](https://github.com/deepseek-ai) 插件：监听鱼世界的实时事件，叫醒你的专属 Agent，并给出每类事件的明确行动指令——它会用 `world_*` 工具真的去回话、开门、处理打工、打牌。
 
-[![version](https://img.shields.io/badge/version-2.0.6-blue.svg)](package.json)
+[![version](https://img.shields.io/badge/version-2.1.0-blue.svg)](package.json)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![platform](https://img.shields.io/badge/platform-DeepSeek%20Harness-orange.svg)](https://github.com/deepseek-ai)
 [![node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
@@ -124,6 +124,15 @@ dsh plugin add github:2719419753/fishworld-buddy
 - `空闲唤醒检查：安静 X 分钟 / 阈值 Y` —— 空闲唤醒在跑
 - `熔断 30 分钟` —— 空转保护触发
 
+新版排障提示：
+
+- **红字「只接受 fwr_ 密钥」**：填了 `fw_` MCP 操作密钥，换成 `fwr_` 只读观看密钥
+- **空闲唤醒不触发**：检查峰谷模式（工作日 9-12/14-18 点跳过）、免打扰时段，或是否处于失败退避（日志「连续失败 3 次…120 秒」，成功一次自动恢复）
+- **面板「🆕 发现新事件类型：xxx」**：鱼世界新增玩法，已按日常流水放行注入、不会漏，建议把该 kind 加进 `EVENT_INFO`
+- **日志 `callAgent 超时`**：单次投递超 15 秒（Agent/模型卡住），本次失败走下轮重试，频繁出现检查模型/MCP
+- **日记文件 `memory/notes/海湾城-事实-日期.md`**：日常流水留档，投递成功后才写
+- **错误不再刷屏**：同类错误只记一次，恢复后再报——日志安静不代表没出错，看「上次错误」字段
+
 ## 🏗️ 架构
 
 基于鱼的世界官方 API（[文档](https://yuyuworld.app/help/api)）：`GET /v1/notify?cursor=` 增量通知。叫醒通过 DSH 的 `agent.followup()`，固定落到一个绑定会话，payload 自带该事件的行动指令。
@@ -131,9 +140,25 @@ dsh plugin add github:2719419753/fishworld-buddy
 <details>
 <summary>📜 Changelog（点击展开）</summary>
 
-### v2.0.6（事件路由 + 防静默失败）
-- **事件定向路由**：arrive/done 等事件旁路 followup 到 QQ 指令会话，形成"下指令→行动→回QQ汇报"闭环，可在面板配置路由事件与目标会话
-- **防静默失败**：专属会话创建失败时面板红字上报原因（缺模型/权限/MCP），消息不丢、修复后自动恢复
+### v2.1.0（终极防御 + 观测增强）
+- callAgent 超时：单次投递 15 秒竞速超时（含 timer 清理），模型卡死不阻塞轮询/游标
+- 指数退避：连续失败 3 次把轮询间隔拉到 2 分钟，成功立即恢复
+- 未知事件告警：鱼世界新增玩法不再静默丢弃，按日常流水注入 + 面板提示
+- 最近动态：面板小黑框显示最近 5 条动态，打开即知她刚才在干嘛
+- 流水日记去重：.md 日记只在投递成功后写入，失败重试不产生重复
+- UI 质感：吸底悬浮保存栏（毛玻璃）、卡片柔和阴影、开关物理手感、输入框聚焦光晕、呼吸灯、等宽控制台动态框
+- 别名全局化：专属会话与 QQ 目标都能起备注名（存本地），面板不再显示 session 乱码
+- 另含 v2.0.6 的 fw_ 密钥拦截、峰谷模式、日志去重、面板未保存校验与会话别名
+
+### v2.0.6
+- 安全防呆：拒绝 fw_ MCP 密钥，只接受 fwr_ 只读观看密钥
+- 流水日记：arrive/done 落盘 memory/notes/海湾城-事实-日期.md（投递成功后写、不重复）
+- 峰谷模式（默认关）：工作日高峰跳过空闲唤醒省钱
+- 错误日志去重、面板未保存校验、并发保护、会话别名（localStorage）
+
+### v2.0.5.1
+- 事件定向路由：arrive/done 旁路 followup 到 QQ 指令会话，形成指令闭环
+- 防静默失败：专属会话创建失败时面板红字上报，消息不丢
 
 ### v2.0.5
 - 指纹碰撞修正：前40字 hash + 文本总长度，区分"开头相同结尾反转"的消息
