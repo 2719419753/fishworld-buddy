@@ -1,7 +1,6 @@
 /**
  * 鱼的世界 · 伙伴 —— 管理面板（Client 半）
- * 全新设计：状态总览 + 11 类事件卡片开关 + 运行参数 + 保存。
- * 读写 Host 路由 /fishworld-buddy/settings。
+ * 海蓝青主题 · 样式集中 · 参数分组。读写 Host 路由 /fishworld-buddy/settings。
  */
 window.__ModuleLoader__.load({
   id: '@local/fishworld-buddy',
@@ -11,153 +10,78 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useState } = React
     const ENDPOINT = '/fishworld-buddy/settings'
 
-    // 事件图标（用字符，避免额外资源）
     const EVENT_ICON = {
       talk: '💬', message: '✉️', note: '📝', friend_request: '🤝',
       doorbell: '🔔', work: '💼', cards: '🃏', arrive: '📍',
       done: '✅', like: '❤️', feed: '📢',
     }
 
-    // 注入少量关键帧/伪类样式（inline-style 不支持 @keyframes 与 :focus）
+    // ── 主题样式集中注入（一次），组件里只引用 class ──
+    const CSS = `
+.fwb{--sea:#0ea5e9;--sea-d:#0284c7;--sea-soft:rgba(14,165,233,.12);--ok:#10b981;--warn:#f59e0b;--err:#ef4444;--line:rgba(128,128,128,.16);--muted:var(--dsw-alias-sub,#8a97a8)}
+.fwb input:focus{outline:none;border-color:var(--sea)!important;box-shadow:0 0 0 3px var(--sea-soft)}
+.fwb-sw{transition:all .2s}.fwb-sw:active{transform:scale(.94)}
+.fwb-card{background:var(--dsw-alias-bg-elevated,var(--dsw-alias-bg,#fff));border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px;box-shadow:0 4px 22px rgba(0,0,0,.04)}
+.fwb-h{display:flex;align-items:center;gap:9px;font-size:16px;font-weight:700;margin:0 0 4px}
+.fwb-h .dot{width:8px;height:8px;border-radius:50%;background:var(--sea);box-shadow:0 0 0 4px var(--sea-soft)}
+.fwb-sub{font-size:12px;color:var(--muted);margin:0}
+.fwb-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0}
+.fwb-row .lbl{font-size:13px;min-width:0}
+.fwb-note{font-size:11px;color:var(--muted);opacity:.85;margin:-2px 0 10px}
+.fwb-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:9px;margin-top:12px}
+.fwb-ev{display:flex;align-items:center;gap:10px;padding:10px 11px;border-radius:11px;border:1px solid var(--line);background:var(--dsw-alias-bg,transparent);transition:border-color .2s}
+.fwb-ev:hover{border-color:var(--sea)}
+.fwb-ev .ico{font-size:18px;width:22px;text-align:center}
+.fwb-ev .nm{font-size:13px;font-weight:600}
+.fwb-ev .ds{font-size:11px;color:var(--muted)}
+.fwb-in{width:92px;padding:6px 9px;border-radius:8px;border:1px solid var(--line);background:transparent;color:inherit;font-size:13px;flex-shrink:0}
+.fwb-in.sm{width:70px}
+.fwb-sw{width:44px;height:25px;border-radius:13px;border:none;cursor:pointer;position:relative;flex-shrink:0}
+.fwb-knob{width:19px;height:19px;border-radius:50%;background:#fff;position:absolute;top:3px;transition:left .2s;box-shadow:0 2px 5px rgba(0,0,0,.22)}
+.fwb-badge{padding:3px 9px;border-radius:7px;font-size:11px;font-weight:700;display:inline-flex;align-items:center;gap:6px}
+.fwb-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px 14px;margin-top:12px;font-size:12px}
+.fwb-stats b{font-weight:600}
+.fwb-sec{font-size:11px;font-weight:700;color:var(--sea);letter-spacing:.5px;margin:14px 0 2px;padding-top:10px;border-top:1px dashed var(--line)}
+.fwb-sec:first-child{border-top:none;margin-top:4px;padding-top:0}
+.fwb-feed{margin-top:12px;border-radius:12px;overflow:hidden;border:1px solid var(--line)}
+.fwb-feed .hd{padding:8px 12px;font-size:11px;font-weight:700;color:#fff;background:linear-gradient(100deg,#0284c7,#0ea5e9)}
+.fwb-feed .bd{padding:9px 12px;font-size:12px;line-height:1.7;background:var(--dsw-alias-bg-elevated,var(--dsw-alias-bg,#fff))}
+.fwb-feed .bd .t{color:var(--sea-d);font-weight:600;margin-right:9px}
+.fwb-feed .ft{padding:7px 12px;font-size:10px;color:var(--muted);border-top:1px solid var(--line)}
+.fwb-bar{position:sticky;bottom:14px;z-index:10;padding:10px;margin:0 -4px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg,#fff));border-radius:12px;box-shadow:0 -6px 20px rgba(0,0,0,.08);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.fwb-btn{padding:8px 15px;border-radius:9px;border:none;cursor:pointer;font-size:13px;font-weight:600;transition:all .18s}
+.fwb-btn:hover{filter:brightness(1.06)}
+.fwb-btn:disabled{opacity:.55;cursor:default}
+.fwb-btn.primary{background:linear-gradient(100deg,#0284c7,#0ea5e9);color:#fff}
+.fwb-btn.ghost{background:var(--sea-soft);color:var(--sea-d)}
+.fwb-btn.plain{background:rgba(128,128,128,.14)}
+.fwb-msg{font-size:12px;font-weight:600}
+.fwb-foot{font-size:11px;opacity:.5;margin-top:14px;text-align:center}
+    `
     try {
-      if (typeof document !== 'undefined' && !document.getElementById('fwb-ui-polish')) {
+      if (typeof document !== 'undefined' && !document.getElementById('fwb-theme')) {
         const st = document.createElement('style')
-        st.id = 'fwb-ui-polish'
-        st.textContent = '.fwb-input:focus{outline:none;border-color:rgba(46,158,107,.5)!important;box-shadow:0 0 0 3px rgba(46,158,107,.15)}'
-          + '.fwb-sw:active{transform:scale(.95)}'
+        st.id = 'fwb-theme'
+        st.textContent = CSS
         document.head.appendChild(st)
       }
     } catch {}
 
-    const S = {
-      card: { background: 'var(--dsw-alias-bg-elevated, var(--dsw-alias-bg, #fff))', border: '1px solid rgba(128,128,128,.1)', borderRadius: 16, padding: 14, marginBottom: 12, boxShadow: '0 4px 20px rgba(0,0,0,.03)' },
-      row: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '8px 0' },
-      title: { fontSize: 16, fontWeight: 700, margin: '0 0 4px' },
-      sub: { fontSize: 12, opacity: .7, margin: 0 },
-      grid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 8, marginTop: 10 },
-      ev: { display: 'flex', alignItems: 'center', gap: 9, padding: '9px 10px', borderRadius: 10, border: '1px solid var(--dsw-alias-line, rgba(128,128,128,.2))' },
-      icon: { fontSize: 18, width: 22, textAlign: 'center' },
-      evname: { fontSize: 13, fontWeight: 600 },
-      evdesc: { fontSize: 11, opacity: .65 },
-      sw: { width: 38, height: 22, borderRadius: 11, border: 'none', cursor: 'pointer', position: 'relative', transition: 'all .2s', flexShrink: 0 },
-      knob: { width: 16, height: 16, borderRadius: '50%', background: '#fff', position: 'absolute', top: 3, transition: 'left .2s', boxShadow: '0 2px 4px rgba(0,0,0,.2)' },
-      input: { width: 90, padding: '5px 8px', borderRadius: 8, border: '1px solid var(--dsw-alias-line, rgba(128,128,128,.3))', background: 'transparent', color: 'inherit', fontSize: 13 },
-      btn: { padding: '8px 16px', borderRadius: 9, border: 'none', cursor: 'pointer', fontSize: 13, fontWeight: 600 },
-      badge: { display: 'inline-block', padding: '2px 8px', borderRadius: 6, fontSize: 11, fontWeight: 600 },
-    }
+    const SW_ON = 'linear-gradient(100deg,#0284c7,#0ea5e9)'
+    const SW_OFF = 'rgba(128,128,128,.4)'
 
     function Switch({ on, onClick }) {
       return h('button', {
         type: 'button', role: 'switch', 'aria-checked': !!on, onClick,
         className: 'fwb-sw',
-        style: { ...S.sw, background: on ? '#2e9e6b' : 'rgba(128,128,128,.45)' },
-      }, h('span', { style: { ...S.knob, left: on ? 19 : 3 } }))
+        style: { background: on ? SW_ON : SW_OFF },
+      }, h('span', { className: 'fwb-knob', style: { left: on ? 22 : 3 } }))
     }
 
-    const CLIENT_VERSION = '2.1.0'
+    const CLIENT_VERSION = '2.2.0'
     const shortId = (id) => id ? (id.length > 20 ? id.slice(0, 8) + '…' + id.slice(-6) : id) : '—'
 
-    function StatusCard({ view }) {
-      const st = view.status || {}
-      const ok = view.keyConfigured && !st.lastError
-      const verMismatch = view.version && view.version !== CLIENT_VERSION
-      const homeAlias = (readAliases()[view.sessionId] || '')
-      const [homeAliasDraft, setHomeAliasDraft] = useState(homeAlias)
-      useEffect(() => { setHomeAliasDraft(readAliases()[view.sessionId] || '') }, [view.sessionId])
-      return h('div', { style: S.card },
-        h('h3', { style: S.title }, '鱼的世界 · 伙伴 v' + (view.version || '?') + '  ',
-          h('span', { style: { ...S.badge, background: ok ? 'rgba(46,158,107,.18)' : 'rgba(220,80,80,.18)', color: ok ? '#2e9e6b' : '#d05050', display: 'inline-flex', alignItems: 'center', gap: 6 } },
-            ok ? h('i', { style: { width: 7, height: 7, borderRadius: '50%', background: '#2e9e6b', display: 'inline-block', boxShadow: '0 0 0 3px rgba(46,158,107,.15)' } }) : null,
-            ok ? '运行中' : '需检查')),
-        verMismatch ? h('p', { style: { color: '#d05050', fontWeight: 600, marginTop: 6 } }, '⚠️ 后端 Host 插件版本（' + view.version + '）与前端（' + CLIENT_VERSION + '）不一致，请重启 DSH 重新加载') : null,
-        !view.keyConfigured ? h('p', { style: { color: '#d05050', fontWeight: 600, marginTop: 6 } }, '⚠️ 未配置观看密钥，请去 cordis.patch.yml 中填写 key') : null,
-        h('p', { style: S.sub }, view.enabled ? '正在轮询世界通知，有事就唤醒她去处理' : '轮询已停用'),
-        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 10, fontSize: 12 } },
-          h('span', null, '专属会话：', homeAlias || shortId(view.sessionId)),
-          h('span', null, 'Preset：', view.agentPreset || '—'),
-          h('span', null, '工作目录：', view.sessionCwd || '默认'),
-        ),
-        h('div', { style: { ...S.row, marginTop: 2 } },
-          h('span', { style: S.sub }, '专属会话备注'),
-          h('input', { className: 'fwb-input', style: { ...S.input, width: 110 }, placeholder: '如：小鱼的家', title: view.sessionId, value: homeAliasDraft,
-            onChange: (e) => { setHomeAliasDraft(e.target.value); setAlias(view.sessionId, e.target.value) } }),
-        ),
-        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 6, fontSize: 12 } },
-          h('span', null, '密钥：', view.keyConfigured ? '已配置' : '未配置'),
-          h('span', null, '今日叫醒：', st.todayNotified ?? 0, '/', view.maxNotifiesPerDay),
-          h('span', null, '紧急事件：', st.urgentToday ?? 0),
-          h('span', null, '上次检查：', st.lastCheckAt || '—'),
-        ),
-        st.circuitUntil ? h('p', { style: { color: '#d05050', marginTop: 6 } }, '空闲唤醒已熔断至 ' + st.circuitUntil) : null,
-        st.lastError ? h('p', { style: { ...S.sub, color: '#d05050', marginTop: 8 } }, '上次错误：' + st.lastError) : null,
-        st.createError ? h('p', { style: { color: '#d05050', fontWeight: 600, marginTop: 8 } }, '⚠️ 专属会话创建失败：' + st.createError + '。请检查默认模型 / 工作目录配置。') : null,
-        st.lastWakeKind ? h('p', { style: { ...S.sub, marginTop: 6 } }, '最近叫醒：', st.lastWakeKind, ' · ', st.lastWakeAt) : null,
-        st.unknownKinds && Object.keys(st.unknownKinds).length
-          ? h('p', { style: { color: '#e59a1c', fontWeight: 600, marginTop: 8 } }, '🆕 发现新事件类型：' + Object.keys(st.unknownKinds).join('、') + '（建议加到 EVENT_INFO）')
-          : null,
-        h('div', { style: { marginTop: 10, background: '#0b1220', color: '#cfe3f5', borderRadius: 10, padding: '8px 10px', fontSize: 11, lineHeight: 1.6, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace' } },
-          h('div', { style: { color: '#7f93b8', fontSize: 9, letterSpacing: 1, marginBottom: 4 } }, '最近动态'),
-          (st.recentEvents && st.recentEvents.length)
-            ? st.recentEvents.map((e, i) => h('div', { key: i }, e.time, '  ', e.text))
-            : h('div', { style: { color: '#7f93b8' } }, '（暂无）')
-        )
-      )
-    }
-
-    function EventsCard({ view, toggle }) {
-      const info = view.eventInfo || {}
-      const events = view.events || {}
-      const order = ['talk', 'message', 'note', 'friend_request', 'doorbell', 'work', 'cards', 'arrive', 'done', 'like', 'feed']
-      return h('div', { style: S.card },
-        h('h3', { style: S.title }, '事件开关'),
-        h('p', { style: S.sub }, '紧急事件（红点）错过会扣钱或失效，建议保持开启'),
-        h('div', { style: S.grid }, order.map((k) => {
-          const it = info[k] || {}
-          const on = events[k] !== false
-          return h('div', { key: k, style: S.ev },
-            h('span', { style: S.icon }, EVENT_ICON[k] || '•'),
-            h('span', { style: { flex: 1, minWidth: 0 } },
-              h('div', { style: S.evname }, it.name || k,
-                it.urgent ? h('span', { style: { color: '#d05050', marginLeft: 5, fontSize: 10 } }, '● 紧急') : null),
-              h('div', { style: S.evdesc }, it.desc || ''),
-            ),
-            h(Switch, { on, onClick: () => toggle(k, !on) }),
-          )
-        })),
-      )
-    }
-
-    function ParamsCard({ view, setParam, setQuiet }) {
-      const qh = view.quietHours || {}
-      return h('div', { style: S.card },
-        h('h3', { style: S.title }, '运行参数'),
-        h('div', { style: S.row }, h('span', null, '启用轮询'),
-          h(Switch, { on: view.enabled, onClick: () => setParam('enabled', !view.enabled) })),
-        h('div', { style: S.row }, h('span', null, '轮询间隔（毫秒，最小 15000）'),
-          h('input', { className: 'fwb-input', style: S.input, type: 'number', min: 15000, step: 5000, value: view.intervalMs, onChange: (e) => setParam('intervalMs', e.target.value) })),
-        h('div', { style: S.row }, h('span', null, '每日叫醒上限（设为 0 = 只记录不叫醒）'),
-          h('input', { className: 'fwb-input', style: S.input, type: 'number', min: 0, max: 200, value: view.maxNotifiesPerDay, onChange: (e) => setParam('maxNotifiesPerDay', e.target.value) })),
-        h('div', { style: { fontSize: 11, opacity: 0.6, marginTop: -5, marginBottom: 10 } },
-          '注：此额度仅限制社交消息。空闲唤醒不受此限制，如需关闭请使用下方开关。'),
-        h('div', { style: S.row }, h('span', null, '同人说话冷却（毫秒）'),
-          h('input', { className: 'fwb-input', style: S.input, type: 'number', min: 0, step: 10000, value: view.talkCooldownMs, onChange: (e) => setParam('talkCooldownMs', e.target.value) })),
-        h('div', { style: S.row }, h('span', null, '免打扰时段（只注入不叫醒，留空=全天）'),
-          h('span', null,
-            h('input', { className: 'fwb-input', style: { ...S.input, width: 64 }, placeholder: '23:00', value: qh.start || '', onChange: (e) => setQuiet('start', e.target.value) }),
-            ' — ',
-            h('input', { className: 'fwb-input', style: { ...S.input, width: 64 }, placeholder: '07:00', value: qh.end || '', onChange: (e) => setQuiet('end', e.target.value) }),
-          )),
-        h('div', { style: S.row }, h('span', null, '空闲唤醒（安静一阵主动看看）'),
-          h(Switch, { on: view.idleWakeEnabled, onClick: () => setParam('idleWakeEnabled', !view.idleWakeEnabled) })),
-        view.idleWakeEnabled ? h('div', { style: S.row }, h('span', null, '安静多少分钟后叫醒'),
-          h('input', { className: 'fwb-input', style: S.input, type: 'number', min: 1, max: 240, value: view.idleWakeMinutes, onChange: (e) => setParam('idleWakeMinutes', e.target.value) })) : null,
-        view.idleWakeEnabled ? h('div', { style: S.row }, h('span', null, '峰谷模式（工作日9-12/14-18点跳过空闲唤醒省钱）'),
-          h(Switch, { on: !!view.peakHoursEnabled, onClick: () => setParam('peakHoursEnabled', !view.peakHoursEnabled) })) : null,
-      )
-    }
-
-    // 事件定向路由：把指定事件旁路到 QQ 指令会话，形成"下指令→行动→回QQ汇报"闭环
-    // 会话别名（localStorage）：把 sessionId 乱码映射成好记的名字，只存本地
+    // 会话别名（localStorage）
     const ALIAS_KEY = 'fishworld-buddy-session-aliases'
     function readAliases() {
       try { return JSON.parse(localStorage.getItem(ALIAS_KEY) || '{}') } catch { return {} }
@@ -170,24 +94,119 @@ window.__ModuleLoader__.load({
       } catch {}
     }
 
+    function StatusCard({ view }) {
+      const st = view.status || {}
+      const ok = view.keyConfigured && !st.lastError
+      const verMismatch = view.version && view.version !== CLIENT_VERSION
+      const homeAlias = (readAliases()[view.sessionId] || '')
+      const [homeAliasDraft, setHomeAliasDraft] = useState(homeAlias)
+      useEffect(() => { setHomeAliasDraft(readAliases()[view.sessionId] || '') }, [view.sessionId])
+      return h('div', { className: 'fwb-card fwb' },
+        h('h3', { className: 'fwb-h' },
+          h('span', { className: 'dot' }),
+          '鱼的世界 · 伙伴 v' + (view.version || '?'),
+          h('span', { className: 'fwb-badge', style: { background: ok ? 'rgba(16,185,129,.15)' : 'rgba(239,68,68,.15)', color: ok ? 'var(--ok)' : 'var(--err)', marginLeft: 4 } }, ok ? '运行中' : '需检查')),
+        verMismatch ? h('p', { style: { color: 'var(--err)', fontWeight: 600, marginTop: 6, fontSize: 12 } }, '⚠️ 后端 Host 版本（' + view.version + '）与前端（' + CLIENT_VERSION + '）不一致，请重启 DSH') : null,
+        !view.keyConfigured ? h('p', { style: { color: 'var(--err)', fontWeight: 600, marginTop: 6, fontSize: 12 } }, '⚠️ 未配置观看密钥，请去 cordis.patch.yml 填 key') : null,
+        h('p', { className: 'fwb-sub' }, view.enabled ? '正在轮询世界通知，有事就唤醒她去处理' : '轮询已停用'),
+        h('div', { className: 'fwb-stats' },
+          h('span', null, '专属会话：', h('b', null, homeAlias || shortId(view.sessionId))),
+          h('span', null, 'Preset：', h('b', null, view.agentPreset || '—')),
+          h('span', null, '工作目录：', h('b', null, view.sessionCwd || '默认')),
+          h('span', null, '密钥：', h('b', null, view.keyConfigured ? '已配置' : '未配置')),
+          h('span', null, '今日叫醒：', h('b', null, (st.todayNotified ?? 0) + '/' + view.maxNotifiesPerDay)),
+          h('span', null, '紧急事件：', h('b', null, st.urgentToday ?? 0)),
+          h('span', null, '上次检查：', h('b', null, st.lastCheckAt || '—')),
+        ),
+        h('div', { className: 'fwb-row' },
+          h('span', { className: 'lbl' }, '专属会话备注'),
+          h('input', { className: 'fwb-in', placeholder: '如：小鱼的家', title: view.sessionId, value: homeAliasDraft,
+            onChange: (e) => { setHomeAliasDraft(e.target.value); setAlias(view.sessionId, e.target.value) } }),
+        ),
+        st.circuitUntil ? h('p', { style: { color: 'var(--err)', marginTop: 4, fontSize: 12 } }, '空闲唤醒已熔断至 ' + st.circuitUntil) : null,
+        st.lastError ? h('p', { style: { color: 'var(--err)', marginTop: 6, fontSize: 12 } }, '上次错误：' + st.lastError) : null,
+        st.createError ? h('p', { style: { color: 'var(--err)', fontWeight: 600, marginTop: 6, fontSize: 12 } }, '⚠️ 专属会话创建失败：' + st.createError) : null,
+        st.unknownKinds && Object.keys(st.unknownKinds).length
+          ? h('p', { style: { color: 'var(--warn)', fontWeight: 600, marginTop: 6, fontSize: 12 } }, '🆕 新事件类型：' + Object.keys(st.unknownKinds).join('、'))
+          : null,
+        // 最近动态：主题化渐变头 + 浅色内容
+        h('div', { className: 'fwb-feed' },
+          h('div', { className: 'hd' }, '📋 最近动态'),
+          h('div', { className: 'bd' },
+            (st.recentEvents && st.recentEvents.length)
+              ? st.recentEvents.map((e, i) => h('div', { key: i }, h('span', { className: 't' }, e.time), e.text))
+              : h('div', { style: { color: 'var(--muted)' } }, '还没有世界动态，等她做点什么就会出现～'),
+          ),
+          st.pollStats ? h('div', { className: 'ft' }, '最近一轮：拉到 ' + st.pollStats.raw + ' 条 · 目标 ' + st.pollStats.targets + ' · 新 ' + st.pollStats.fresh + ' · ' + (st.pollStats.time ? new Date(st.pollStats.time).toLocaleTimeString('zh-CN', { hour12: false }) : '')) : null,
+        ),
+      )
+    }
+
+    function EventsCard({ view, toggle }) {
+      const info = view.eventInfo || {}
+      const events = view.events || {}
+      const order = ['talk', 'message', 'note', 'friend_request', 'doorbell', 'work', 'cards', 'arrive', 'done', 'like', 'feed']
+      return h('div', { className: 'fwb-card fwb' },
+        h('h3', { className: 'fwb-h' }, h('span', { className: 'dot' }), '事件开关'),
+        h('p', { className: 'fwb-sub' }, '紧急事件（红点）错过会扣钱或失效，建议保持开启'),
+        h('div', { className: 'fwb-grid' }, order.map((k) => {
+          const it = info[k] || {}
+          const on = events[k] !== false
+          return h('div', { key: k, className: 'fwb-ev' },
+            h('span', { className: 'ico' }, EVENT_ICON[k] || '•'),
+            h('span', { style: { flex: 1, minWidth: 0 } },
+              h('div', { className: 'nm' }, it.name || k,
+                it.urgent ? h('span', { style: { color: 'var(--err)', marginLeft: 5, fontSize: 10 } }, '● 紧急') : null),
+              h('div', { className: 'ds' }, it.desc || ''),
+            ),
+            h(Switch, { on, onClick: () => toggle(k, !on) }),
+          )
+        })),
+      )
+    }
+
+    function ParamsCard({ view, setParam, setQuiet }) {
+      const qh = view.quietHours || {}
+      return h('div', { className: 'fwb-card fwb' },
+        h('h3', { className: 'fwb-h' }, h('span', { className: 'dot' }), '运行参数'),
+        // 轮询
+        h('div', { className: 'fwb-sec' }, '轮询'),
+        h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '启用轮询'), h(Switch, { on: view.enabled, onClick: () => setParam('enabled', !view.enabled) })),
+        h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '轮询间隔（毫秒，最小 15000）'), h('input', { className: 'fwb-in', type: 'number', min: 15000, step: 5000, value: view.intervalMs, onChange: (e) => setParam('intervalMs', e.target.value) })),
+        h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '每日叫醒上限（0 = 只记录不叫醒）'), h('input', { className: 'fwb-in', type: 'number', min: 0, max: 200, value: view.maxNotifiesPerDay, onChange: (e) => setParam('maxNotifiesPerDay', e.target.value) })),
+        h('p', { className: 'fwb-note' }, '此额度仅限制社交消息；空闲唤醒不受限，如需关闭用下方开关。'),
+        h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '同人说话冷却（毫秒）'), h('input', { className: 'fwb-in', type: 'number', min: 0, step: 10000, value: view.talkCooldownMs, onChange: (e) => setParam('talkCooldownMs', e.target.value) })),
+        // 安静时段
+        h('div', { className: 'fwb-sec' }, '安静时段'),
+        h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '免打扰时段'),
+          h('span', { style: { display: 'flex', alignItems: 'center', gap: 7, flexShrink: 0 } },
+            h('input', { className: 'fwb-in sm', placeholder: '23:00', value: qh.start || '', onChange: (e) => setQuiet('start', e.target.value) }),
+            h('span', { style: { color: 'var(--muted)' } }, '—'),
+            h('input', { className: 'fwb-in sm', placeholder: '07:00', value: qh.end || '', onChange: (e) => setQuiet('end', e.target.value) }),
+          )),
+        h('p', { className: 'fwb-note' }, '该时段内只记录不叫醒；留空则不启用（全天照常叫醒）。'),
+        h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '睡眠模式（完全静默：不唤醒、只记不叫）'), h(Switch, { on: !!view.sleeping, onClick: () => setParam('sleeping', !view.sleeping) })),
+        // 空闲唤醒
+        h('div', { className: 'fwb-sec' }, '空闲唤醒'),
+        h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '空闲时主动看看世界'), h(Switch, { on: view.idleWakeEnabled, onClick: () => setParam('idleWakeEnabled', !view.idleWakeEnabled) })),
+        view.idleWakeEnabled ? h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '安静多少分钟后叫醒'), h('input', { className: 'fwb-in', type: 'number', min: 1, max: 240, value: view.idleWakeMinutes, onChange: (e) => setParam('idleWakeMinutes', e.target.value) })) : null,
+        view.idleWakeEnabled ? h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '峰谷模式（高峰时段跳过，省钱）'), h(Switch, { on: !!view.peakHoursEnabled, onClick: () => setParam('peakHoursEnabled', !view.peakHoursEnabled) })) : null,
+      )
+    }
+
     function RouteCard({ view, setParam }) {
       const sid = view.routeSessionId || ''
       const [aliasDraft, setAliasDraft] = useState('')
       useEffect(() => { setAliasDraft(readAliases()[sid] || '') }, [sid])
       const alias = aliasDraft
-      return h('div', { style: S.card },
-        h('h3', { style: S.title }, '事件路由（旁路到 QQ）'),
-        h('p', { style: S.sub }, '把下列事件同步到 QQ 会话，让它接上你的指令。留空即关闭。'),
-        h('div', { style: S.row }, h('span', null, '要路由的事件（逗号分隔）'),
-          h('input', { className: 'fwb-input', style: { ...S.input, width: 150 }, placeholder: 'arrive,done', value: view.routeEvents || '', onChange: (e) => setParam('routeEvents', e.target.value) })),
-        h('div', { style: S.row }, h('span', null, '目标会话 id'),
-          h('input', { className: 'fwb-input', style: { ...S.input, width: 190 }, placeholder: 'session-...', title: alias || sid, value: view.routeSessionId || '', onChange: (e) => setParam('routeSessionId', e.target.value) })),
-        sid ? h('div', { style: S.row }, h('span', null, 'QQ 目标备注（本机）'),
-          h('input', { className: 'fwb-input', style: { ...S.input, width: 150 }, placeholder: '如：QQ私聊', value: alias, onChange: (e) => { setAliasDraft(e.target.value); setAlias(sid, e.target.value) } })) : null,
-        alias ? h('div', { style: { fontSize: 10, opacity: .6, marginTop: -4 } }, '当前目标：' + alias) : null,
-        h('div', { style: S.row }, h('span', null, '唤醒 QQ（关=静默注入不乱弹，开=会回话但无指令也冒话）'),
-          h(Switch, { on: view.routeWake, onClick: () => setParam('routeWake', !view.routeWake) })),
-        h('div', { style: { fontSize: 11, opacity: .6, marginTop: 6 } }, '可用事件：talk / message / note / friend_request / doorbell / work / cards / arrive / done / like / feed'),
+      return h('div', { className: 'fwb-card fwb' },
+        h('h3', { className: 'fwb-h' }, h('span', { className: 'dot' }), '事件路由（旁路到 QQ）'),
+        h('p', { className: 'fwb-sub' }, '把下列事件同步到 QQ 会话，让它接上你的指令。留空即关闭。'),
+        h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '要路由的事件（逗号分隔）'), h('input', { className: 'fwb-in', placeholder: 'arrive,done', value: view.routeEvents || '', onChange: (e) => setParam('routeEvents', e.target.value) })),
+        h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '目标会话 id'), h('input', { className: 'fwb-in', placeholder: 'session-...', title: alias || sid, value: view.routeSessionId || '', onChange: (e) => setParam('routeSessionId', e.target.value) })),
+        sid ? h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, 'QQ 目标备注（本机）'), h('input', { className: 'fwb-in', placeholder: '如：QQ私聊', value: alias, onChange: (e) => { setAliasDraft(e.target.value); setAlias(sid, e.target.value) } })) : null,
+        h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '唤醒 QQ（关=静默注入，开=会回话）'), h(Switch, { on: view.routeWake, onClick: () => setParam('routeWake', !view.routeWake) })),
+        h('p', { className: 'fwb-note', style: { marginTop: 8 } }, '可用事件：talk / message / note / friend_request / doorbell / work / cards / arrive / done / like / feed'),
       )
     }
 
@@ -198,7 +217,6 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState(false)
 
       const reload = useCallback(async (force = false) => {
-        // 未保存校验：draft 与 view 不一致时先确认，防手滑丢改动（可传 force 跳过）
         if (!force && view && draft && JSON.stringify(draft) !== JSON.stringify(view)) {
           try { if (typeof confirm === 'function' && !confirm('你有未保存的修改，确定要丢弃并重新读取吗？')) return } catch {}
         }
@@ -209,7 +227,6 @@ window.__ModuleLoader__.load({
         } catch (e) { setMsg({ level: 'err', text: '读取失败：' + e.message }) }
       }, [view, draft])
 
-      // 仅首次加载；reload 依赖 view/draft 会变，不能放进依赖，否则每次改 draft 都重拉
       useEffect(() => { reload(true) }, [])
 
       const toggle = (k, v) => setDraft((d) => ({ ...d, events: { ...d.events, [k]: v } }))
@@ -223,17 +240,14 @@ window.__ModuleLoader__.load({
             enabled: draft.enabled, intervalMs: draft.intervalMs,
             maxNotifiesPerDay: draft.maxNotifiesPerDay, talkCooldownMs: draft.talkCooldownMs,
             quietHours: draft.quietHours,
-            idleWakeEnabled: draft.idleWakeEnabled, idleWakeMinutes: draft.idleWakeMinutes, peakHoursEnabled: draft.peakHoursEnabled,
+            idleWakeEnabled: draft.idleWakeEnabled, idleWakeMinutes: draft.idleWakeMinutes, peakHoursEnabled: draft.peakHoursEnabled, sleeping: draft.sleeping,
             routeEvents: draft.routeEvents, routeSessionId: draft.routeSessionId, routeWake: draft.routeWake,
             events: draft.events,
           }
-          const r = await fetch(ENDPOINT, {
-            method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(payload),
-          })
+          const r = await fetch(ENDPOINT, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
           const j = await r.json()
           if (!j.ok) throw new Error(j.error || '保存失败')
-          setMsg({ level: 'ok', text: '已保存并生效' })
+          setMsg({ level: 'ok', text: '✅ 已保存并生效' })
           setView(j); setDraft(JSON.parse(JSON.stringify(j)))
         } catch (e) { setMsg({ level: 'err', text: e.message }) }
         finally { setBusy(false) }
@@ -242,33 +256,30 @@ window.__ModuleLoader__.load({
       const testWake = async () => {
         setBusy(true); setMsg(null)
         try {
-          const r = await fetch(ENDPOINT, {
-            method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ action: 'test' }),
-          })
+          const r = await fetch(ENDPOINT, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'test' }) })
           const j = await r.json()
           if (!j.ok) throw new Error(j.error || '测试失败')
-          setMsg({ level: 'ok', text: '✅ 测试唤醒已发出，请看世界时间线有没有新动静' })
+          setMsg({ level: 'ok', text: '✅ 测试唤醒已发出，请看世界时间线' })
         } catch (e) { setMsg({ level: 'err', text: '测试失败：' + e.message }) }
         finally { setBusy(false) }
       }
 
       if (!view || !draft) {
-        return h('div', { style: S.card }, h('p', { style: S.sub }, msg ? msg.text : '正在读取设置…'))
+        return h('div', { className: 'fwb-card fwb' }, h('p', { className: 'fwb-sub' }, msg ? msg.text : '正在读取设置…'))
       }
 
-      return h('div', null,
+      return h('div', { className: 'fwb' },
         h(StatusCard, { view }),
         h(EventsCard, { view: draft, toggle }),
         h(ParamsCard, { view: draft, setParam, setQuiet }),
         h(RouteCard, { view: draft, setParam }),
-        h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', position: 'sticky', bottom: 16, zIndex: 10, padding: '8px 6px', margin: '0 -6px', borderRadius: 12, background: 'var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg, #fff))' } },
-          h('button', { type: 'button', style: { ...S.btn, background: '#2e9e6b', color: '#fff' }, disabled: busy, onClick: save }, busy ? '保存中…' : '保存'),
-          h('button', { type: 'button', style: { ...S.btn, background: 'rgba(128,128,128,.2)' }, onClick: () => reload() }, '重新读取'),
-          h('button', { type: 'button', style: { ...S.btn, background: 'rgba(80,120,220,.2)', color: '#3a6fd8' }, disabled: busy, onClick: testWake, title: '向专属会话发一条测试唤醒，验证链路是否畅通' }, '🧪 测试唤醒'),
-          msg ? h('span', { style: { ...S.sub, color: msg.level === 'ok' ? '#2e9e6b' : '#d05050' } }, msg.text) : null,
+        h('div', { className: 'fwb-bar' },
+          h('button', { type: 'button', className: 'fwb-btn primary', disabled: busy, onClick: save }, busy ? '保存中…' : '💾 保存'),
+          h('button', { type: 'button', className: 'fwb-btn plain', onClick: () => reload() }, '重新读取'),
+          h('button', { type: 'button', className: 'fwb-btn ghost', disabled: busy, onClick: testWake, title: '向专属会话发一条测试唤醒' }, '🧪 测试唤醒'),
+          msg ? h('span', { className: 'fwb-msg', style: { color: msg.level === 'ok' ? 'var(--ok)' : 'var(--err)' } }, msg.text) : null,
         ),
-        h('p', { style: { ...S.sub, marginTop: 14, opacity: .5 } }, '非官方插件 · 鱼的世界 https://yuyuworld.app · 插件页 https://yuyuworld.app/plugins'),
+        h('p', { className: 'fwb-foot' }, '非官方插件 · 鱼的世界 https://yuyuworld.app · 插件页 https://yuyuworld.app/plugins'),
       )
     }
 
@@ -276,7 +287,6 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale'],
       apply(ctx) {
         const label = () => {
-          // 尝试从 locale 取多语言文案；若绑定不可用或返回键名（如 "tab"）则回退中文
           try {
             const t = ctx.locale && typeof ctx.locale.bind === 'function' ? ctx.locale.bind('fishworld-buddy') : null
             if (t) {
@@ -286,7 +296,6 @@ window.__ModuleLoader__.load({
           } catch {}
           return '鱼的世界伙伴'
         }
-        // 独立的一级设置入口（设置 → 鱼的世界伙伴），不再藏在「插件」标签里
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
           id: 'fishworld-buddy',

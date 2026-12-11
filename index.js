@@ -21,12 +21,13 @@
  */
 import { randomUUID } from 'node:crypto'
 import https from 'node:https'
-import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, renameSync } from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
 import Schema from '@deepseek-ai/schemastery'
 
 const NAME = 'fishworld-buddy'
-const PLUGIN_VERSION = '2.1.0'
+const PLUGIN_VERSION = '2.2.0'
 const API_HOST = 'api.yuyuworld.app'
 const STATUS_TOOL = 'fishworld_buddy_status'
 const TEST_TOOL = 'fishworld_buddy_test'
@@ -146,11 +147,13 @@ export const Config = Schema.object({
   }).description('免打扰时段，start/end 形如 23:00；留空=全天可叫醒'),
   // 空闲唤醒：安静 N 分钟后主动叫一次
   idleWakeEnabled: Schema.boolean().default(false).description('是否启用空闲唤醒'),
+  sleeping: Schema.boolean().default(false).description('睡眠模式：临时完全静默（不空闲唤醒、所有事件只注入不叫醒）'),
   idleWakeMinutes: Schema.number().default(60).description('安静多少分钟后主动叫醒（1-240）'),
   peakHoursEnabled: Schema.boolean().default(false).description('峰谷模式：工作日9-12/14-18点跳过空闲唤醒省钱（默认关）'),
   idleWakeText: Schema.string().default('').description('空闲唤醒注入的话（空=用默认）'),
   // 去重缓存落盘路径（空=只内存）。建议填，避免重启重放
   logPath: Schema.string().default('').description('日志文件路径；同目录的 .fishworld-buddy-seen.json 存去重缓存'),
+  intakeFile: Schema.string().default('').description('与世界进食同步的共享文件路径（留空=默认 C:/Users/Administrator/qq-bridge/state/fishworld-intake.json；桥接 vitals 须配同一路径）'),
   events: Schema.object(Object.fromEntries(
     Object.keys(EVENT_INFO).map((k) => [k, Schema.boolean().default(true).description(EVENT_INFO[k].desc)])
   )).description('每类事件是否处理'),
@@ -252,12 +255,19 @@ function createState() {
 }
 
 // ── 去重缓存落盘（重启不重放） ────────────────────────────────────────────
+// 落盘兜底：没填 logPath 时也能稳定落盘（否则 cursor/去重不存，重启重放历史）。
+// 优先级：logPath 所在目录 → cwd/.fishworld-buddy → ~/.dsh/fishworld-buddy。
+function resolvePersistDir(configuredPath) {
+  if (configuredPath && configuredPath.trim()) {
+    const full = configuredPath.trim().replace(/\\/g, '/')
+    const cut = full.lastIndexOf('/')
+    if (cut > 0) return full.slice(0, cut)
+  }
+  try { if (process.cwd()) return path.join(process.cwd(), '.fishworld-buddy') } catch {}
+  return path.join(os.homedir(), '.dsh', 'fishworld-buddy')
+}
 function seenFilePath(logPath) {
-  if (typeof logPath !== 'string' || logPath.trim() === '') return ''
-  const full = logPath.trim().replace(/\\/g, '/')
-  const cut = full.lastIndexOf('/')
-  if (cut <= 0) return ''
-  return `${full.slice(0, cut)}/.fishworld-buddy-seen.json`
+  try { return path.join(resolvePersistDir(logPath), '.fishworld-buddy-seen.json') } catch { return '' }
 }
 function loadSeen(st, log) {
   if (!st.seenFile) return
@@ -283,15 +293,22 @@ function loadSeen(st, log) {
     if (typeof raw?.lastWakeAt === 'number') st.lastWakeAt = raw.lastWakeAt
     if (typeof raw?.lastIdleWakeAt === 'number') st.lastIdleWakeAt = raw.lastIdleWakeAt
     if (typeof raw?.circuitOpenUntil === 'number') st.circuitOpenUntil = raw.circuitOpenUntil
+    // 最近动态：随状态落盘，重启不丢（24小时内才恢复，避免显示昨天的旧动态）
+    if (Array.isArray(raw?.recentEvents) && (typeof raw.savedAt !== 'number' || now - raw.savedAt < 24 * 3600e3)) {
+      st.recentEvents = raw.recentEvents.slice(0, 5)
+    }
+    if (raw?.pollStats && typeof raw.pollStats === 'object') st.pollStats = raw.pollStats
     log?.info?.(`载入状态：去重 ${st.seen.size} 条，cursor=${st.cursor || '空'}，今日 ${st.todayCount}/${st.urgentToday}`)
   } catch (e) { log?.warn?.('载入状态失败: ' + String(e?.message || e).slice(0, 120)) }
 }
 function saveSeen(st) {
   if (!st.seenFile) return
   try {
-    const dir = st.seenFile.slice(0, st.seenFile.lastIndexOf('/'))
+    const dir = path.dirname(st.seenFile)
     if (dir) mkdirSync(dir, { recursive: true })
-    writeFileSync(st.seenFile, JSON.stringify({
+    // 原子写：先写 .tmp 再 rename。直接覆盖时若进程被杀（重启/断电/OOM），
+    // 会留下半截坏 JSON → 去重缓存与 cursor 全丢、重启后重放历史事件。
+    const payload = JSON.stringify({
       savedAt: Date.now(),
       seen: [...st.seen],
       cursor: st.cursor,
@@ -301,7 +318,12 @@ function saveSeen(st) {
       lastWakeAt: st.lastWakeAt,
       lastIdleWakeAt: st.lastIdleWakeAt,
       circuitOpenUntil: st.circuitOpenUntil,
-    }), 'utf8')
+      recentEvents: Array.isArray(st.recentEvents) ? st.recentEvents.slice(0, 5) : [],
+      pollStats: st.pollStats || null,
+    })
+    const tmp = st.seenFile + '.' + process.pid + '.tmp'
+    writeFileSync(tmp, payload, 'utf8')
+    renameSync(tmp, st.seenFile)
   } catch {}
 }
 
@@ -344,28 +366,50 @@ function pushRecent(st, it) {
 }
 
 // 错误日志去重：同一个 key 只 warn 一次，恢复（msg 为空）时清掉，避免 30s 一轮刷屏。
-function warnOnce(st, key, msg) {
+function warnOnce(st, log, key, msg) {
   if (!msg) { delete st.loggedErrors?.[key]; return }
   if (st.loggedErrors?.[key]) return
   if (st.loggedErrors) st.loggedErrors[key] = true
+  try { log?.warn?.(msg) } catch {}   // 首次遇到必须真写日志，否则.log里查不到断网原因
 }
 
 // 流水落盘（原版 3.3.0 recordFacts 借鉴）：把 arrive/done 等日常流水 append 到
 // <logPath目录>/memory/notes/海湾城-事实-YYYY-MM-DD.md，相当于小鱼的日记。
 // 这是【额外】写入，不影响原有的 inject + 事件路由（QQ 汇报闭环保持不变）。
-function recordFact(logPath, it) {
+function recordFact(s, it) {
   try {
-    if (!logPath) return
     const d = new Date()
     const day = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`
-    const dir = path.join(path.dirname(logPath), 'memory', 'notes')
-    mkdirSync(dir, { recursive: true })
-    const file = path.join(dir, `海湾城-事实-${day}.md`)
     const hhmm = `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`
     const text = String(it?.text || '').replace(/\s+/g, ' ').slice(0, 200)
     const who = speakerOf(it) ? `（#${speakerOf(it)}）` : ''
-    const line = `- ${hhmm} ${String(it?.kind || '事件')}${who}：${text}\n`
-    appendFileSync(file, line, 'utf8')
+    // 日记 md：配了 logPath 才写（落盘兜底由 resolvePersistDir 负责 seenFile，不影响这里）
+    if (s.logPath) {
+      const dir = path.join(path.dirname(s.logPath), 'memory', 'notes')
+      mkdirSync(dir, { recursive: true })
+      const file = path.join(dir, `海湾城-事实-${day}.md`)
+      const line = `- ${hhmm} ${String(it?.kind || '事件')}${who}：${text}\n`
+      appendFileSync(file, line, 'utf8')
+    }
+    // 进食/喝水同步：把世界里的 done 事件写到共享文件，桥接 vitals 读到就降饥饿/口渴。
+    // 只认"吃完/喝完/结束"这类完成语义，避免"做好了"(做饭)被误判成吃。
+    if (String(it?.kind || '') === 'done') {
+      const ATE = /(吃|嚼|咬).{0,12}(完|结束|了)|吃完|吃一碗|吃一份|吃两个|吃几|啃完|扫光/.test(text)
+      const DRANK = /(喝|饮|嗦).{0,12}(完|了|一口|大半)|喝完|泡杯茶|泡杯|沏|煮.{0,6}汤喝/.test(text)
+      if (ATE || DRANK) {
+        try {
+          const intakeFile = s.intakeFile
+          let cur = {}
+          try { cur = JSON.parse(readFileSync(intakeFile, 'utf8')) } catch {}
+          const ts = Date.now() / 1000
+          if (ATE) cur.eat = ts
+          if (DRANK) cur.drink = ts
+          const tmp = intakeFile + '.' + process.pid + '.tmp'
+          writeFileSync(tmp, JSON.stringify(cur), 'utf8')
+          renameSync(tmp, intakeFile)
+        } catch {}
+      }
+    }
   } catch {}
 }
 
@@ -386,6 +430,7 @@ function buildIdlePayload(text) {
  * 每轮 tick 都调用，包括没有新事件的安静轮次，否则冷场时根本不会检查。
  */
 async function maybeIdleWake(ctx, s, st, agents, log) {
+  if (s.sleeping) return  // 睡眠模式：完全静默，不空闲唤醒
   if (!s.idleWakeEnabled) return
   if (s.peakHoursEnabled && isPeakNow()) { log.info('空闲唤醒跳过：峰谷模式·高峰时段'); return }
   if (isQuietNow(s.quietHours)) return
@@ -473,6 +518,11 @@ function httpsGetJson(path, key, redirectsLeft = 3) {
       res.on('data', (c) => chunks.push(c))
       res.on('end', () => {
         const body = Buffer.concat(chunks).toString('utf8')
+        if (status === 429) {
+          const e = new Error('HTTP 429 触发官方限流')
+          e.rateLimited = true
+          return reject(e)
+        }
         if (status !== 200) return reject(new Error(`HTTP ${status} ${body.slice(0, 100)}`))
         try { resolve(JSON.parse(body)) }
         catch (e) { reject(new Error(`JSON 解析失败: ${e.message}`)) }
@@ -502,7 +552,8 @@ function buildPayload(items) {
   const blocks = []
   for (const [kind, itemsOfKind] of Object.entries(grouped)) {
     const time = itemsOfKind[0].time ? itemsOfKind[0].time + ' ' : ''
-    const texts = itemsOfKind.map((it) => it.text || '').filter(Boolean).join(' | ')
+    // 超长文本截断（防 Token 爆炸）：单条正文最多 500 字，避免官方 API 抽风或有人刷长文撑爆上下文。
+    const texts = itemsOfKind.map((it) => String(it.text || '').slice(0, 500)).filter(Boolean).join(' | ')
     const action = actionFor(kind)
     blocks.push(`【${headers[kind] || '鱼的世界'}】${time}${texts}\n${action}`)
   }
@@ -526,12 +577,20 @@ function buildInjectPayload(items, reason) {
   }
 }
 
+// agents 服务探测（防未来 DSH 升级改了挂载方式就变哑巴）：多种路径兜底 + 形状校验。
+function resolveAgents(ctx) {
+  const probe = (get) => {
+    try { const v = get(); return (v && typeof v === 'object' && typeof v.get === 'function') ? v : null } catch { return null }
+  }
+  return probe(() => ctx.get?.('agents')) ?? probe(() => ctx.root?.agents) ?? probe(() => ctx.agents)
+}
+
 /**
  * 专属会话：鱼的世界提醒固定落在一个会话里，不混进日常聊天。
  * 优先级：活着(get) → 恢复历史(resume) → 新建(create)。
  */
 async function targetAgents(ctx, s, st, log) {
-  const agents = ctx.agents
+  const agents = resolveAgents(ctx)
   if (!isObj(agents)) {
     if (st) st.createError = 'agents 服务不可用'
     return []
@@ -662,7 +721,7 @@ async function routeEventsToChat(ctx, s, items, log) {
   // 拿目标会话：活着(get) → 恢复(resume)
   let target = null
   try {
-    const agents = ctx.agents
+    const agents = resolveAgents(ctx)
     if (isObj(agents)) {
       target = typeof agents.get === 'function' ? agents.get(s.routeSessionId) : null
       if (!target && typeof agents.resume === 'function') {
@@ -724,10 +783,12 @@ export function apply(ctx, config) {
       end: String(config?.quietHours?.end || ''),
     },
     idleWakeEnabled: config?.idleWakeEnabled === true,
+    sleeping: config?.sleeping === true,
     peakHoursEnabled: config?.peakHoursEnabled === true,
     idleWakeMinutes: Math.max(1, Math.min(240, Number(config?.idleWakeMinutes) || 60)),
     idleWakeText: String(config?.idleWakeText || ''),
     logPath: String(config?.logPath || ''),
+    intakeFile: String(config?.intakeFile || 'C:/Users/Administrator/qq-bridge/state/fishworld-intake.json'),
     events: ev,
     routeEvents: new Set(String(config?.routeEvents ?? 'arrive,done').split(',').map((x) => x.trim()).filter(Boolean)),
     routeSessionId: String(config?.routeSessionId || 'session-d506b571-e0c8-43b0-b306-ff5b25b7e5fc'),
@@ -931,6 +992,8 @@ export function apply(ctx, config) {
       // 3) 目标会话 + 空闲唤醒。
       const now = Date.now()
       const agents = await targetAgents(ctx, s, st, log)
+      // pollStats 提前写：即使后面因"无目标/无新事件"提前 return，面板也能看到本轮真实统计。
+      st.pollStats = { raw: items.length, targets: agents.length, fresh: fresh.length, time: Date.now() }
       if (agents.length === 0) {
         log.warn('没有目标会话，事件未投递，cursor 保持不动以便下轮重试')
         return
@@ -950,7 +1013,8 @@ export function apply(ctx, config) {
       const URGENT = new Set(['work', 'doorbell', 'cards', 'friend_request'])
       const SOCIAL = new Set(['talk', 'note', 'message'])
       const HARD_CAP = 100
-      const quiet = isQuietNow(s.quietHours)
+      const quiet = s.sleeping || isQuietNow(s.quietHours)  // 睡眠模式：所有事件强制降级为只注入
+      const quietReason = s.sleeping ? '睡眠模式' : '免打扰时段'
       const wakeItems = []     // {it, fp}
       const injectItems = []   // {it, fp, reason}
       for (const { it, fp } of fresh) {
@@ -959,11 +1023,11 @@ export function apply(ctx, config) {
         const last = who ? st.cooldown.get(who) || 0 : 0
         if (URGENT.has(kind)) {
           if (st.urgentToday < HARD_CAP && !quiet) wakeItems.push({ it, fp })
-          else injectItems.push({ it, fp, reason: quiet ? '免打扰时段' : '已达硬上限' })
+          else injectItems.push({ it, fp, reason: quiet ? quietReason : '已达硬上限' })
         } else if (SOCIAL.has(kind)) {
           const cooled = s.talkCooldownMs > 0 && who && last > 0 && now - last < s.talkCooldownMs
           const overQuota = st.todayCount >= s.maxNotifiesPerDay
-          if (quiet) injectItems.push({ it, fp, reason: '免打扰时段' })
+          if (quiet) injectItems.push({ it, fp, reason: quietReason })
           else if (cooled) injectItems.push({ it, fp, reason: '说话冷却' })
           else if (overQuota) injectItems.push({ it, fp, reason: '今日额度用完' })
           else wakeItems.push({ it, fp })
@@ -984,7 +1048,7 @@ export function apply(ctx, config) {
         if (ok) {
           st.seen.add(fp); deliveredItems.push(it); pushRecent(st, it)  // 投递成功才标记 + 收集
           // 流水落盘：只在投递成功后写日记，避免失败重试时 .md 出现重复记录
-          if (reason === '日常流水') recordFact(s.logPath, it)
+          if (reason === '日常流水') recordFact(s, it)
         }
         else allDelivered = false
       }
@@ -1032,10 +1096,19 @@ export function apply(ctx, config) {
         void routeEventsToChat(ctx, s, deliveredItems, log)
       }
 
+      // 最近一轮统计（面板排障用）：拉到几条 / 目标会话数 / 新事件数 / 时间。
+      st.pollStats = { raw: items.length, targets: agents.length, fresh: fresh.length, time: Date.now() }
+
     } catch (e) {
       st.lastError = String(e?.message || e).slice(0, 200)
+      // HTTP 429 限流：立刻把轮询拉到 60 秒，避免按原频率死磕被官方封 IP。
+      if (e?.rateLimited) {
+        log.warn('触发官方限流 429，轮询间隔临时拉长到 60 秒')
+        s.rescheduleTimer(60000)
+        return
+      }
       // 日志去重：同类网络错误只写一次（如 ECONNRESET 每30秒刷屏），恢复后重置
-      warnOnce(st, 'tick:' + st.lastError, 'tick 出错 ' + st.lastError)
+      warnOnce(st, log, 'tick:' + st.lastError, 'tick 出错 ' + st.lastError)
       // 指数退避：连续失败 3 次后把轮询间隔拉到 2 分钟（只在跨阈值时重排一次），
       // 避免断网时每 30 秒死磕；请求成功会立即恢复（见 try 开头 failCount 清零）。
       st.failCount = (st.failCount || 0) + 1
@@ -1087,6 +1160,7 @@ function settingsView(s, st) {
     talkCooldownMs: s.talkCooldownMs,
     quietHours: { ...s.quietHours },
     idleWakeEnabled: s.idleWakeEnabled,
+    sleeping: s.sleeping,
     peakHoursEnabled: s.peakHoursEnabled,
     idleWakeMinutes: s.idleWakeMinutes,
     idleWakeText: s.idleWakeText,
@@ -1109,6 +1183,7 @@ function settingsView(s, st) {
       recentEvents: Array.isArray(st.recentEvents) ? st.recentEvents.slice(0, 5) : [],
       unknownKinds: st.unknownKinds || {},
       failCount: st.failCount || 0,
+      pollStats: st.pollStats || null,
     },
   }
 }
@@ -1176,6 +1251,7 @@ async function handleSettings(req, res, ctx, s, st, log) {
   }
   if (typeof input.idleWakeEnabled === 'boolean') { s.idleWakeEnabled = input.idleWakeEnabled; patch.idleWakeEnabled = input.idleWakeEnabled }
   if (typeof input.peakHoursEnabled === 'boolean') { s.peakHoursEnabled = input.peakHoursEnabled; patch.peakHoursEnabled = input.peakHoursEnabled }
+  if (typeof input.sleeping === 'boolean') { s.sleeping = input.sleeping; patch.sleeping = input.sleeping }
   if (input.idleWakeMinutes !== undefined) {
     const v = Math.max(1, Math.min(240, Number(input.idleWakeMinutes) || 60))
     s.idleWakeMinutes = v; patch.idleWakeMinutes = v
