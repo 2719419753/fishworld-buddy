@@ -391,9 +391,9 @@ function recordFact(s, it) {
       const line = `- ${hhmm} ${String(it?.kind || '事件')}${who}：${text}\n`
       appendFileSync(file, line, 'utf8')
     }
-    // 进食/喝水同步：把世界里的 done 事件写到共享文件，桥接 vitals 读到就降饥饿/口渴。
+    // 进食/喝水同步（可选）：只有配置了 intakeFile 才启用，不配置则完全跳过。
     // 只认"吃完/喝完/结束"这类完成语义，避免"做好了"(做饭)被误判成吃。
-    if (String(it?.kind || '') === 'done') {
+    if (s.intakeFile && String(it?.kind || '') === 'done') {
       const ATE = /(吃|嚼|咬).{0,12}(完|结束|了)|吃完|吃一碗|吃一份|吃两个|吃几|啃完|扫光/.test(text)
       const DRANK = /(喝|饮|嗦).{0,12}(完|了|一口|大半)|喝完|泡杯茶|泡杯|沏|煮.{0,6}汤喝/.test(text)
       if (ATE || DRANK) {
@@ -788,7 +788,7 @@ export function apply(ctx, config) {
     idleWakeMinutes: Math.max(1, Math.min(240, Number(config?.idleWakeMinutes) || 60)),
     idleWakeText: String(config?.idleWakeText || ''),
     logPath: String(config?.logPath || ''),
-    intakeFile: String(config?.intakeFile || 'C:/Users/Administrator/qq-bridge/state/fishworld-intake.json'),
+    intakeFile: String(config?.intakeFile || ''),
     events: ev,
     routeEvents: new Set(String(config?.routeEvents ?? 'arrive,done').split(',').map((x) => x.trim()).filter(Boolean)),
     routeSessionId: String(config?.routeSessionId || 'session-d506b571-e0c8-43b0-b306-ff5b25b7e5fc'),
