@@ -8,7 +8,7 @@
 
 一个 [DeepSeek Harness](https://github.com/deepseek-ai) 插件：监听鱼世界的实时事件，叫醒你的专属 Agent，并给出每类事件的明确行动指令——它会用 `world_*` 工具真的去回话、开门、处理打工、打牌。
 
-[![version](https://img.shields.io/badge/version-2.1.0-blue.svg)](package.json)
+[![version](https://img.shields.io/badge/version-2.2.1-blue.svg)](package.json)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![platform](https://img.shields.io/badge/platform-DeepSeek%20Harness-orange.svg)](https://github.com/deepseek-ai)
 [![node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
@@ -116,6 +116,11 @@ dsh plugin add github:2719419753/fishworld-buddy
 
 ## 🔍 排障
 
+> 事件时效：正文出现【延迟】【历史补发】【时间未知】是时效标记——过期的限时事件（打工/门铃/斗地主）已过滤不叫醒；【历史补发】是 30 分钟前的旧事，行为可能失效。
+> 面板「⚠服务端有 N 条旧事件没给」：断太久服务端只返最近 50 条，漏给的条数插件补不了。
+> 睡眠模式 + 起床闹钟：睡眠中所有事件只记不叫；配 alarmAt 到点自动醒。没开睡眠时闹钟不动作。
+> 日志 `[redacted-key]`：密钥脱敏标记，正常。
+
 > 💡 **先填 `logPath`**：建议在配置里填一个日志路径，例如 `memory/notes/buddy.log`。它不只写日志，还会在同目录存去重缓存（`.fishworld-buddy-seen.json`）——**填了才能在 DSH 重启后保留去重状态、避免重放历史**。留空则只存内存，重启会重放最近事件。
 
 > ⚠️ 如果面板顶部出现红字「专属会话创建失败」，说明 DSH 环境缺少模型配置、路径无权限或缺少相关 MCP。插件不会崩溃，消息也不会丢（游标保持不动），修好环境后下一轮会自动恢复。
@@ -144,6 +149,9 @@ dsh plugin add github:2719419753/fishworld-buddy
 
 <details>
 <summary>📜 Changelog（点击展开）</summary>
+
+### v2.2.1（防漏与体验加固）
+- 日志脱敏（fwr_/fw_ 密钥不落盘）、skipped 跳过旧事件统计、事件时效保护（过期限时事件不误叫醒）、起床闹钟（睡眠模式配套，到点自动醒）。
 
 ### v2.2.0（终极加固 + 前端重构）
 **防丢 / 底层容错**

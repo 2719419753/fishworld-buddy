@@ -78,7 +78,7 @@ window.__ModuleLoader__.load({
       }, h('span', { className: 'fwb-knob', style: { left: on ? 22 : 3 } }))
     }
 
-    const CLIENT_VERSION = '2.2.0'
+    const CLIENT_VERSION = '2.2.1'
     const shortId = (id) => id ? (id.length > 20 ? id.slice(0, 8) + '…' + id.slice(-6) : id) : '—'
 
     // 会话别名（localStorage）
@@ -137,7 +137,13 @@ window.__ModuleLoader__.load({
               ? st.recentEvents.map((e, i) => h('div', { key: i }, h('span', { className: 't' }, e.time), e.text))
               : h('div', { style: { color: 'var(--muted)' } }, '还没有世界动态，等她做点什么就会出现～'),
           ),
-          st.pollStats ? h('div', { className: 'ft' }, '最近一轮：拉到 ' + st.pollStats.raw + ' 条 · 目标 ' + st.pollStats.targets + ' · 新 ' + st.pollStats.fresh + ' · ' + (st.pollStats.time ? new Date(st.pollStats.time).toLocaleTimeString('zh-CN', { hour12: false }) : '')) : null,
+          st.pollStats ? h('div', { className: 'ft' },
+            (st.pollStats.time ? '本轮检查 ' + new Date(st.pollStats.time).toLocaleTimeString('zh-CN', { hour12: false }) + '：' : '本轮检查：') +
+            (st.pollStats.raw === 0 ? '无新事件' : '拉到 ' + st.pollStats.raw + ' 条 · 新 ' + st.pollStats.fresh + ' 条') +
+            ' · 目标会话 ' + st.pollStats.targets + ' 个') : null,
+          (st.pollStats && st.pollStats.age && (st.pollStats.age.delayed || st.pollStats.age.history || st.pollStats.age.expired || st.pollStats.age.unknown))
+            ? h('div', { className: 'ft' }, '时效：延迟 ' + (st.pollStats.age.delayed || 0) + ' · 历史 ' + (st.pollStats.age.history || 0) + ' · 过期过滤 ' + (st.pollStats.age.expired || 0) + ' · 时间未知 ' + (st.pollStats.age.unknown || 0)) : null,
+          (st.lastSkipped > 0) ? h('div', { className: 'ft', style: { color: 'var(--warn, #e59a1c)' } }, '⚠ 服务端有 ' + st.lastSkipped + ' 条旧事件没给（断太久，插件补不了）') : null,
         ),
       )
     }
@@ -186,6 +192,7 @@ window.__ModuleLoader__.load({
           )),
         h('p', { className: 'fwb-note' }, '该时段内只记录不叫醒；留空则不启用（全天照常叫醒）。'),
         h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '睡眠模式（完全静默：不唤醒、只记不叫）'), h(Switch, { on: !!view.sleeping, onClick: () => setParam('sleeping', !view.sleeping) })),
+        h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '起床闹钟（到点自动醒，留空=关）'), h('input', { className: 'fwb-in sm', placeholder: '07:00', title: '格式 HH:MM；到点若处于睡眠模式则自动叫醒并关闭睡眠', value: view.alarmAt || '', onChange: (e) => setParam('alarmAt', e.target.value) })),
         // 空闲唤醒
         h('div', { className: 'fwb-sec' }, '空闲唤醒'),
         h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '空闲时主动看看世界'), h(Switch, { on: view.idleWakeEnabled, onClick: () => setParam('idleWakeEnabled', !view.idleWakeEnabled) })),
@@ -240,7 +247,7 @@ window.__ModuleLoader__.load({
             enabled: draft.enabled, intervalMs: draft.intervalMs,
             maxNotifiesPerDay: draft.maxNotifiesPerDay, talkCooldownMs: draft.talkCooldownMs,
             quietHours: draft.quietHours,
-            idleWakeEnabled: draft.idleWakeEnabled, idleWakeMinutes: draft.idleWakeMinutes, peakHoursEnabled: draft.peakHoursEnabled, sleeping: draft.sleeping,
+            idleWakeEnabled: draft.idleWakeEnabled, idleWakeMinutes: draft.idleWakeMinutes, peakHoursEnabled: draft.peakHoursEnabled, sleeping: draft.sleeping, alarmAt: draft.alarmAt,
             routeEvents: draft.routeEvents, routeSessionId: draft.routeSessionId, routeWake: draft.routeWake,
             events: draft.events,
           }

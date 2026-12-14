@@ -27,7 +27,7 @@ import os from 'node:os'
 import Schema from '@deepseek-ai/schemastery'
 
 const NAME = 'fishworld-buddy'
-const PLUGIN_VERSION = '2.2.0'
+const PLUGIN_VERSION = '2.2.1'
 const API_HOST = 'api.yuyuworld.app'
 const STATUS_TOOL = 'fishworld_buddy_status'
 const TEST_TOOL = 'fishworld_buddy_test'
@@ -40,6 +40,11 @@ const FALLBACK_SYSTEM_PROMPT = '你是鱼的世界里的一只鱼，住在虚拟
 // 会叫醒的事件 + 每种事件专属的行动指令。
 // 核心原则：叫醒不是"通知"，而是"这次该做什么"——每种事件给具体操作，别让 Agent 猜。
 const EVENT_ACTIONS = {
+  alarm: [
+    '【起床闹钟】',
+    '1. 这是你设的起床闹钟到点了，睡眠模式已被关闭。',
+    '2. 醒了就 mcp__fish-world__world_now 看一眼世界，想做点什么就做，不想就安静。',
+  ],
   talk: [
     '【有人当面跟你说话】',
     '1. 先 mcp__fish-world__world_now 看一眼：确认对方还在、你俩在同不一样的地方、对话有没有结束。',
@@ -148,6 +153,7 @@ export const Config = Schema.object({
   // 空闲唤醒：安静 N 分钟后主动叫一次
   idleWakeEnabled: Schema.boolean().default(false).description('是否启用空闲唤醒'),
   sleeping: Schema.boolean().default(false).description('睡眠模式：临时完全静默（不空闲唤醒、所有事件只注入不叫醒）'),
+  alarmAt: Schema.string().default('').description('起床闹钟（HH:MM，如 07:00）：到点若处于睡眠模式则自动叫醒并关闭睡眠；留空=关闭'),
   idleWakeMinutes: Schema.number().default(60).description('安静多少分钟后主动叫醒（1-240）'),
   peakHoursEnabled: Schema.boolean().default(false).description('峰谷模式：工作日9-12/14-18点跳过空闲唤醒省钱（默认关）'),
   idleWakeText: Schema.string().default('').description('空闲唤醒注入的话（空=用默认）'),
@@ -166,11 +172,18 @@ export const Config = Schema.object({
 
 function isObj(v) { return v !== null && typeof v === 'object' }
 
+// 日志脱敏：错误里偶尔会带请求文本，绝不能让 fwr_/fw_ 密钥落盘或回显到面板。
+// 在 logger 的唯一出口统一处理，比在每个调用点脱敏更可靠（原版 3.5.0 教训）。
+function redactSecrets(text) {
+  return String(text).replace(/\bfwr?_[A-Za-z0-9_-]+\b/g, '[redacted-key]')
+}
+
 function logger(ctx, filePath) {
   const l = ctx.logger
   const stamp = () => { const d = new Date(); const p = (n) => String(n).padStart(2, '0'); return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}` }
   const line = (level, a) => {
-    const text = `${stamp()} [${level}] [${NAME}] ` + a.map((x) => typeof x === 'string' ? x : (() => { try { return JSON.stringify(x) } catch { return String(x) } })()).join(' ')
+    const raw = `${stamp()} [${level}] [${NAME}] ` + a.map((x) => typeof x === 'string' ? x : (() => { try { return JSON.stringify(x) } catch { return String(x) } })()).join(' ')
+    const text = redactSecrets(raw)
     try { l?.[level === 'warn' ? 'warn' : 'info']?.(text) } catch {}
     try { if (filePath) appendFileSync(filePath, text + '\n', 'utf8') } catch {}
   }
@@ -215,6 +228,49 @@ function fnv1a(text) {
   for (let i = 0; i < text.length; i += 1) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0 }
   return h.toString(16).padStart(8, '0')
 }
+
+// ── 事件时效（原版 3.5.0 借鉴，按我们的单鱼场景简化）────────────────────
+// 解析事件时间为毫秒时间戳。世界事件带 t（秒级），兼容毫秒/ISO/仅有 HH:MM。
+function eventMillis(item) {
+  for (const raw of [item?.t, item?.time]) {
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return raw > 1e12 ? raw : raw * 1000   // 13位毫秒 / 10位秒
+    }
+    if (typeof raw !== 'string') continue
+    const s = raw.trim()
+    if (/^\d{10}$/.test(s)) return Number(s) * 1000
+    if (/^\d{13}$/.test(s)) return Number(s)
+    // ISO 带时区（...Z 或 ±HH:MM）：直接 parse，不能再补 +08:00（会双重偏移）
+    if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}.*(Z|[+-]\d{2}:?\d{2})$/.test(s)) {
+      const p = Date.parse(s.replace(' ', 'T')); if (Number.isFinite(p)) return p
+    }
+    // ISO 无时区：按北京时间 +08:00 解析
+    const m = /^(\d{4}-\d{2}-\d{2})[T ]([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?/.exec(s)
+    if (m) { const p = Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4] || '00'}+08:00`); if (Number.isFinite(p)) return p }
+    // 仅有 HH:MM：回退为"今天该时刻"，由 eventAge 处理跨午夜的负 age
+    const hm = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(s)
+    if (hm) {
+      const d = new Date(); d.setHours(Number(hm[1]), Number(hm[2]), 0, 0)
+      return d.getTime()
+    }
+  }
+  return NaN
+}
+// 限时事件类型：错过就失效，超时不该再叫醒她去做（打工/门铃/斗地主）
+const TRANSIENT_KINDS = new Set(['work', 'doorbell', 'cards'])
+const AGE_DELAY_MS = 5 * 60000   // 5 分钟 → 标记【延迟】
+const AGE_EXPIRE_MS = 30 * 60000 // 30 分钟 → 过期
+// 返回 { phase, label }。phase: fresh / delayed / history / unknown
+function eventAge(item, now) {
+  const ms = eventMillis(item)
+  if (!Number.isFinite(ms) || ms > now + 60000) return { phase: 'unknown', label: '【时间未知】' }
+  const age = now - ms
+  // HH:MM 回退产生的"未来时间"（跨午夜）视为未知，不硬判成 fresh
+  if (age < -60000) return { phase: 'unknown', label: '【时间未知】' }
+  if (age > AGE_EXPIRE_MS) return { phase: 'history', label: '【历史补发】' }
+  if (age > AGE_DELAY_MS) return { phase: 'delayed', label: '【延迟】' }
+  return { phase: 'fresh', label: '' }
+}
 // 指纹：kind + 分钟刻度 + 说话者 + 正文前 40 字哈希。
 // 加入正文 hash 避免"同一人同一分钟的不同留言"被误合并吞掉；
 // 同一场对话的累计播报正文高度重叠，前 40 字 hash 通常相同，仍能去重重播。
@@ -251,6 +307,7 @@ function createState() {
     failCount: 0,       // 连续网络失败次数（指数退避用）
     recentEvents: [],   // 最近动态（面板展示，最近 5 条 {time,text}）
     unknownKinds: {},   // 未知事件类型收集（新玩法告警）
+    lastAlarmDay: '',   // 起床闹钟：上次触发的本地日（防同一天重复）
   }
 }
 
@@ -293,6 +350,7 @@ function loadSeen(st, log) {
     if (typeof raw?.lastWakeAt === 'number') st.lastWakeAt = raw.lastWakeAt
     if (typeof raw?.lastIdleWakeAt === 'number') st.lastIdleWakeAt = raw.lastIdleWakeAt
     if (typeof raw?.circuitOpenUntil === 'number') st.circuitOpenUntil = raw.circuitOpenUntil
+    if (typeof raw?.lastAlarmDay === 'string') st.lastAlarmDay = raw.lastAlarmDay
     // 最近动态：随状态落盘，重启不丢（24小时内才恢复，避免显示昨天的旧动态）
     if (Array.isArray(raw?.recentEvents) && (typeof raw.savedAt !== 'number' || now - raw.savedAt < 24 * 3600e3)) {
       st.recentEvents = raw.recentEvents.slice(0, 5)
@@ -318,6 +376,7 @@ function saveSeen(st) {
       lastWakeAt: st.lastWakeAt,
       lastIdleWakeAt: st.lastIdleWakeAt,
       circuitOpenUntil: st.circuitOpenUntil,
+      lastAlarmDay: st.lastAlarmDay,
       recentEvents: Array.isArray(st.recentEvents) ? st.recentEvents.slice(0, 5) : [],
       pollStats: st.pollStats || null,
     })
@@ -391,9 +450,9 @@ function recordFact(s, it) {
       const line = `- ${hhmm} ${String(it?.kind || '事件')}${who}：${text}\n`
       appendFileSync(file, line, 'utf8')
     }
-    // 进食/喝水同步（可选）：只有配置了 intakeFile 才启用，不配置则完全跳过。
+    // 进食/喝水同步：把世界里的 done 事件写到共享文件，桥接 vitals 读到就降饥饿/口渴。
     // 只认"吃完/喝完/结束"这类完成语义，避免"做好了"(做饭)被误判成吃。
-    if (s.intakeFile && String(it?.kind || '') === 'done') {
+    if (String(it?.kind || '') === 'done') {
       const ATE = /(吃|嚼|咬).{0,12}(完|结束|了)|吃完|吃一碗|吃一份|吃两个|吃几|啃完|扫光/.test(text)
       const DRANK = /(喝|饮|嗦).{0,12}(完|了|一口|大半)|喝完|泡杯茶|泡杯|沏|煮.{0,6}汤喝/.test(text)
       if (ATE || DRANK) {
@@ -421,6 +480,43 @@ function buildIdlePayload(text) {
     content: [{ type: 'text', text: `【鱼的世界·空闲唤醒】\n${text || '你已经有一阵子没去世界里看看了。想去就 mcp__fish-world__world_now 看一眼，随便逛逛、做点什么；不想去就安静。'}\n（这是插件按设定推给你的，不是主人说的话）` }],
     source: { kind: 'fish-world' },
   }
+}
+
+// 起床闹钟（原版 3.5.0 借鉴，单鱼适配）：设了 alarmAt 且当前处于睡眠模式时，
+// 到点自动叫醒一次并关闭睡眠。与睡眠模式配套——否则睡了不知道什么时候起。
+function parseAlarmClock(value) {
+  if (typeof value !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) return null
+  return Number(value.slice(0, 2)) * 60 + Number(value.slice(3))
+}
+async function maybeAlarm(ctx, s, st, log) {
+  const minute = parseAlarmClock(s.alarmAt)
+  if (minute === null) return   // 没配或格式不对
+  const now = Date.now()
+  const day = dayKey(now)
+  if (st.lastAlarmDay === day) return   // 今天已经处理过（含"醒着跳过"）
+  const at = new Date(now)
+  at.setHours(Math.floor(minute / 60), minute % 60, 0, 0)
+  if (now < at.getTime()) return   // 还没到点
+  // 醒着时到点：只标记今天已处理，不动作（避免以后开了睡眠突然补触发）
+  if (!s.sleeping) { st.lastAlarmDay = day; return }
+  // 睡眠中且到点：拿目标会话发一条闹钟叫醒
+  let agents = []
+  try { agents = await targetAgents(ctx, s, st, log) } catch {}
+  if (!agents.length) { log.warn(`起床闹钟 ${s.alarmAt} 到点但没有目标会话，下轮重试`); return }
+  const item = { kind: 'alarm', text: `${s.alarmAt} 到了，该起了——睡眠模式已关闭，去看看世界吧。`, time: '' }
+  let ok = 0
+  for (const a of agents) {
+    try { await callAgent(a, 'followup', buildPayload([item])); ok++ } catch (e) { log.warn('闹钟叫醒失败: ' + (e?.message || e)) }
+  }
+  if (!ok) { log.warn('起床闹钟投递失败，下轮重试'); return }
+  // 投递成功才关睡眠、记账、重置空闲基准
+  s.sleeping = false
+  st.lastAlarmDay = day
+  st.lastWakeAt = now
+  st.lastWakeKind = 'alarm'
+  st.lastIdleWakeAt = 0
+  st.idleFails = 0
+  log.info(`起床闹钟触发 ${s.alarmAt}：已叫醒并关闭睡眠模式`)
 }
 
 /**
@@ -539,7 +635,7 @@ function buildPayload(items) {
   const headers = {
     talk: '有人找你', message: '好友消息', note: '新留言', friend_request: '好友申请',
     doorbell: '门铃', work: '打工来活', cards: '牌桌轮到你', arrive: '到达', done: '事情做完',
-    like: '有新赞', feed: '动态状态',
+    like: '有新赞', feed: '动态状态', alarm: '起床闹钟',
   }
   // 按 kind 分组：同类事件合并正文、指令只写一次，但绝不丢掉同类的不同事件。
   // （早期按 kind 去重会把"同一批两个不同人的私信"吞掉第二个。）
@@ -551,11 +647,12 @@ function buildPayload(items) {
   }
   const blocks = []
   for (const [kind, itemsOfKind] of Object.entries(grouped)) {
+    const ageLabel = itemsOfKind[0]._ageLabel || ''
     const time = itemsOfKind[0].time ? itemsOfKind[0].time + ' ' : ''
     // 超长文本截断（防 Token 爆炸）：单条正文最多 500 字，避免官方 API 抽风或有人刷长文撑爆上下文。
     const texts = itemsOfKind.map((it) => String(it.text || '').slice(0, 500)).filter(Boolean).join(' | ')
     const action = actionFor(kind)
-    blocks.push(`【${headers[kind] || '鱼的世界'}】${time}${texts}\n${action}`)
+    blocks.push(`【${headers[kind] || '鱼的世界'}】${ageLabel}${time}${texts}\n${action}`)
   }
   const text = `【鱼的世界·有事要做】\n\n${blocks.join('\n\n')}\n\n（这是插件按设定推给你的，不是主人说的话；做完照常收尾）`
   return {
@@ -567,7 +664,7 @@ function buildPayload(items) {
 }
 
 function buildInjectPayload(items, reason) {
-  const lines = items.map((it) => `${it.time ? it.time + ' ' : ''}${it.text || ''}`.trim()).filter(Boolean).join('\n')
+  const lines = items.map((it) => `${it._ageLabel || ''}${it.time ? it.time + ' ' : ''}${it.text || ''}`.trim()).filter(Boolean).join('\n')
   const text = `【鱼的世界·有人找你（只记录不叫醒：${reason}）】\n${lines}\n（想看原话用 world_now；这是插件推送，不是主人说的话）`
   return {
     id: randomUUID(),
@@ -686,7 +783,7 @@ async function targetAgents(ctx, s, st, log) {
     if (st) st.createError = '无法创建或恢复专属会话（检查 agents 能力）'
   } catch (e) {
     log?.warn?.('专属会话获取失败', String(e))
-    if (st) st.createError = String(e?.message || e).slice(0, 160)
+    if (st) st.createError = redactSecrets(String(e?.message || e).slice(0, 160))
   }
   return []
 }
@@ -784,11 +881,12 @@ export function apply(ctx, config) {
     },
     idleWakeEnabled: config?.idleWakeEnabled === true,
     sleeping: config?.sleeping === true,
+    alarmAt: String(config?.alarmAt || ''),
     peakHoursEnabled: config?.peakHoursEnabled === true,
     idleWakeMinutes: Math.max(1, Math.min(240, Number(config?.idleWakeMinutes) || 60)),
     idleWakeText: String(config?.idleWakeText || ''),
     logPath: String(config?.logPath || ''),
-    intakeFile: String(config?.intakeFile || ''),
+    intakeFile: String(config?.intakeFile || 'C:/Users/Administrator/qq-bridge/state/fishworld-intake.json'),
     events: ev,
     routeEvents: new Set(String(config?.routeEvents ?? 'arrive,done').split(',').map((x) => x.trim()).filter(Boolean)),
     routeSessionId: String(config?.routeSessionId || 'session-d506b571-e0c8-43b0-b306-ff5b25b7e5fc'),
@@ -915,7 +1013,7 @@ export function apply(ctx, config) {
       handler(req, res) {
         handleSettings(req, res, ctx, s, st, log).catch((e) => {
           log.warn('设置路由出错', String(e))
-          try { respondJson(res, 500, { ok: false, error: String(e?.message || e) }) } catch {}
+          try { respondJson(res, 500, { ok: false, error: redactSecrets(String(e?.message || e)) }) } catch {}
         })
       },
     })
@@ -944,6 +1042,8 @@ export function apply(ctx, config) {
     if (busy) return
     busy = true
     try {
+      // 0) 起床闹钟：到点且处于睡眠模式则自动叫醒（不依赖新事件，每轮都查）
+      if (s.alarmAt) await maybeAlarm(ctx, s, st, log)
       // 1) 拉增量通知
       const q = st.cursor ? `?cursor=${encodeURIComponent(st.cursor)}` : ''
       const data = await getJson('/v1/notify' + q, s.key)
@@ -956,6 +1056,9 @@ export function apply(ctx, config) {
       // 指数退避恢复：请求成功即清零失败计数， polls 间隔回到面板设定值
       if (st.failCount > 0) { st.failCount = 0; s.rescheduleTimer(s.intervalMs) }
       const items = Array.isArray(data.items) ? data.items : []
+      // 服务端只返最近 50 条时会给 skipped（没给的条数）。记下来提示用户"有旧事件没拿到"，
+      // 这不是插件能补的（只能别断太久），但要让用户看见，别干等。（原版 3.5.0 做法）
+      st.lastSkipped = Number.isFinite(data.skipped) ? Math.max(0, Number(data.skipped)) : 0
 
       // 未知 kind 告警：鱼的世界若新增事件类型，避免悄悄漏掉新玩法
       for (const it of items) {
@@ -975,25 +1078,33 @@ export function apply(ctx, config) {
       if (dk !== st.day) { st.day = dk; st.todayCount = 0; st.urgentToday = 0 }
 
       // 2) 筛出值得叫醒的新事件（去重但不标记 seen，投递成功后再标记）
+      const now = Date.now()
+      const ageCounts = { delayed: 0, history: 0, expired: 0, unknown: 0 }
       const fresh = []
       for (const it of items) {
         if (!isObj(it)) continue
         const kind = String(it.kind ?? '')
         // 未知 kind 不再丢弃：鱼世界出新玩法时放行，落入下方"日常流水"分支静默注入，
-      // 既不瞎叫醒，也不会漏掉（面板另有 unknownKinds 告警提示）。
+        // 既不瞎叫醒，也不会漏掉（面板另有 unknownKinds 告警提示）。
         if (s.events[kind] === false) continue   // 面板关掉的事件不处理
         const fp = fingerprint(it)
         if (st.seen.has(fp)) continue
         // 【不在这里 add】投递失败要能重试
-        fresh.push({ it, fp })
+        // 时效保护（原版 3.5.0 思路）：过期的限时事件不叫醒也不注入——牌局/打工早结束了，
+        // 这时候去做只会白费甚至扣分。时间未知的限时事件降为只注入，绝不瞎叫醒。
+        const age = eventAge(it, now)
+        const transient = TRANSIENT_KINDS.has(kind)
+        if (age.phase !== 'fresh') ageCounts[age.phase]++
+        if (transient && age.phase === 'history') { ageCounts.expired++; continue }
+        const forceInject = transient && age.phase === 'unknown'
+        fresh.push({ it, fp, age, forceInject })
       }
       trimSeen(st.seen)
 
       // 3) 目标会话 + 空闲唤醒。
-      const now = Date.now()
       const agents = await targetAgents(ctx, s, st, log)
       // pollStats 提前写：即使后面因"无目标/无新事件"提前 return，面板也能看到本轮真实统计。
-      st.pollStats = { raw: items.length, targets: agents.length, fresh: fresh.length, time: Date.now() }
+      st.pollStats = { raw: items.length, targets: agents.length, fresh: fresh.length, skipped: st.lastSkipped || 0, age: ageCounts, time: Date.now() }
       if (agents.length === 0) {
         log.warn('没有目标会话，事件未投递，cursor 保持不动以便下轮重试')
         return
@@ -1017,11 +1128,16 @@ export function apply(ctx, config) {
       const quietReason = s.sleeping ? '睡眠模式' : '免打扰时段'
       const wakeItems = []     // {it, fp}
       const injectItems = []   // {it, fp, reason}
-      for (const { it, fp } of fresh) {
+      for (const entry of fresh) {
+        const { it, fp, forceInject, age } = entry
+        // 时效标签透传到 payload：【延迟】/【历史补发】/【时间未知】让 Agent 知道这是旧事
+        if (age?.label) it._ageLabel = age.label
         const kind = String(it.kind ?? '')
         const who = speakerOf(it)
         const last = who ? st.cooldown.get(who) || 0 : 0
-        if (URGENT.has(kind)) {
+        if (forceInject) {
+          injectItems.push({ it, fp, reason: '时间未知的限时事件' })
+        } else if (URGENT.has(kind)) {
           if (st.urgentToday < HARD_CAP && !quiet) wakeItems.push({ it, fp })
           else injectItems.push({ it, fp, reason: quiet ? quietReason : '已达硬上限' })
         } else if (SOCIAL.has(kind)) {
@@ -1097,10 +1213,10 @@ export function apply(ctx, config) {
       }
 
       // 最近一轮统计（面板排障用）：拉到几条 / 目标会话数 / 新事件数 / 时间。
-      st.pollStats = { raw: items.length, targets: agents.length, fresh: fresh.length, time: Date.now() }
+      st.pollStats = { raw: items.length, targets: agents.length, fresh: fresh.length, skipped: st.lastSkipped || 0, age: ageCounts, time: Date.now() }
 
     } catch (e) {
-      st.lastError = String(e?.message || e).slice(0, 200)
+      st.lastError = redactSecrets(String(e?.message || e).slice(0, 200))
       // HTTP 429 限流：立刻把轮询拉到 60 秒，避免按原频率死磕被官方封 IP。
       if (e?.rateLimited) {
         log.warn('触发官方限流 429，轮询间隔临时拉长到 60 秒')
@@ -1161,6 +1277,7 @@ function settingsView(s, st) {
     quietHours: { ...s.quietHours },
     idleWakeEnabled: s.idleWakeEnabled,
     sleeping: s.sleeping,
+    alarmAt: s.alarmAt,
     peakHoursEnabled: s.peakHoursEnabled,
     idleWakeMinutes: s.idleWakeMinutes,
     idleWakeText: s.idleWakeText,
@@ -1184,6 +1301,7 @@ function settingsView(s, st) {
       unknownKinds: st.unknownKinds || {},
       failCount: st.failCount || 0,
       pollStats: st.pollStats || null,
+      lastSkipped: st.lastSkipped || 0,
     },
   }
 }
@@ -1222,7 +1340,7 @@ async function handleSettings(req, res, ctx, s, st, log) {
     try {
       const result = await runTestWake(ctx, s, log)
       respondJson(res, 200, { ok: result.ok, test: result, ...settingsView(s, st) })
-    } catch (e) { respondJson(res, 500, { ok: false, error: String(e?.message || e) }) }
+    } catch (e) { respondJson(res, 500, { ok: false, error: redactSecrets(String(e?.message || e)) }) }
     return
   }
 
@@ -1252,6 +1370,7 @@ async function handleSettings(req, res, ctx, s, st, log) {
   if (typeof input.idleWakeEnabled === 'boolean') { s.idleWakeEnabled = input.idleWakeEnabled; patch.idleWakeEnabled = input.idleWakeEnabled }
   if (typeof input.peakHoursEnabled === 'boolean') { s.peakHoursEnabled = input.peakHoursEnabled; patch.peakHoursEnabled = input.peakHoursEnabled }
   if (typeof input.sleeping === 'boolean') { s.sleeping = input.sleeping; patch.sleeping = input.sleeping }
+  if (typeof input.alarmAt === 'string') { const v = parseAlarmClock(input.alarmAt) ? input.alarmAt : ''; s.alarmAt = v; patch.alarmAt = v; if (!v) st.lastAlarmDay = '' }
   if (input.idleWakeMinutes !== undefined) {
     const v = Math.max(1, Math.min(240, Number(input.idleWakeMinutes) || 60))
     s.idleWakeMinutes = v; patch.idleWakeMinutes = v
@@ -1277,6 +1396,6 @@ async function handleSettings(req, res, ctx, s, st, log) {
     respondJson(res, 200, { ok: true, saved: Object.keys(patch), ...settingsView(s, st) })
   } catch (e) {
     // 运行时已改但写盘失败：如实告诉用户
-    respondJson(res, 500, { ok: false, error: `已改运行时设置，但写回配置失败：${String(e?.message || e)}` })
+    respondJson(res, 500, { ok: false, error: redactSecrets(`已改运行时设置，但写回配置失败：${String(e?.message || e)}`) })
   }
 }
