@@ -30,3 +30,17 @@
         idleWakeText: ''
         # 去重缓存落盘路径（建议填，避免重启重放）；空=只在内存
         logPath: ''
+        # 睡眠模式：一键完全静默（不唤醒、只记不叫）
+        sleeping: false
+        # 起床闹钟 HH:MM（到点若在睡眠则自动醒，留空=关）
+        alarmAt: ''
+        # 峰谷模式：高峰时段跳过空闲唤醒省钱
+        peakHoursEnabled: false
+        # 进食同步共享文件路径（留空=关闭；启用须与桥接 vitals 配同一路径）
+        intakeFile: ''
+        # 事件路由到 QQ：要路由的事件（逗号分隔，留空=不路由）
+        routeEvents: ''
+        # 路由目标会话 id（留空=不路由，别乱填）
+        routeSessionId: ''
+        # 路由是否唤醒 QQ（false=静默注入）
+        routeWake: false

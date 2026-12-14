@@ -78,7 +78,7 @@ window.__ModuleLoader__.load({
       }, h('span', { className: 'fwb-knob', style: { left: on ? 22 : 3 } }))
     }
 
-    const CLIENT_VERSION = '2.2.1'
+    const CLIENT_VERSION = '2.2.2'
     const shortId = (id) => id ? (id.length > 20 ? id.slice(0, 8) + '…' + id.slice(-6) : id) : '—'
 
     // 会话别名（localStorage）
@@ -193,6 +193,7 @@ window.__ModuleLoader__.load({
         h('p', { className: 'fwb-note' }, '该时段内只记录不叫醒；留空则不启用（全天照常叫醒）。'),
         h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '睡眠模式（完全静默：不唤醒、只记不叫）'), h(Switch, { on: !!view.sleeping, onClick: () => setParam('sleeping', !view.sleeping) })),
         h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '起床闹钟（到点自动醒，留空=关）'), h('input', { className: 'fwb-in sm', placeholder: '07:00', title: '格式 HH:MM；到点若处于睡眠模式则自动叫醒并关闭睡眠', value: view.alarmAt || '', onChange: (e) => setParam('alarmAt', e.target.value) })),
+        h('p', { className: 'fwb-note' }, '格式须为 HH:MM（如 07:00），少一位会被忽略。'),
         // 空闲唤醒
         h('div', { className: 'fwb-sec' }, '空闲唤醒'),
         h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '空闲时主动看看世界'), h(Switch, { on: view.idleWakeEnabled, onClick: () => setParam('idleWakeEnabled', !view.idleWakeEnabled) })),

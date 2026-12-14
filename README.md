@@ -8,7 +8,7 @@
 
 一个 [DeepSeek Harness](https://github.com/deepseek-ai) 插件：监听鱼世界的实时事件，叫醒你的专属 Agent，并给出每类事件的明确行动指令——它会用 `world_*` 工具真的去回话、开门、处理打工、打牌。
 
-[![version](https://img.shields.io/badge/version-2.2.1-blue.svg)](package.json)
+[![version](https://img.shields.io/badge/version-2.2.2-blue.svg)](package.json)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![platform](https://img.shields.io/badge/platform-DeepSeek%20Harness-orange.svg)](https://github.com/deepseek-ai)
 [![node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
@@ -89,8 +89,12 @@ dsh plugin add github:2719419753/fishworld-buddy
 | `idleWakeEnabled` / `idleWakeMinutes` | 空闲唤醒 | `true` / `40` |
 | `logPath` | 日志与去重缓存文件路径（强烈建议填，空=只存内存） | 空 |
 | `sleeping` | 睡眠模式：一键完全静默（不唤醒、只注入） | `false` |
+| `alarmAt` | 起床闹钟 `HH:MM`（到点若在睡眠中则自动醒） | 空（关） |
 | `peakHoursEnabled` | 峰谷模式：工作日高峰跳过空闲唤醒省钱 | `false` |
 | `intakeFile` | 进食同步共享文件路径（可选，见下方说明） | 空（跳过） |
+| `routeEvents` | 旁路到 QQ 的事件（逗号分隔） | 空（不路由） |
+| `routeSessionId` | 路由目标会话 id（留空即关闭） | 空 |
+| `routeWake` | 路由到 QQ 时是否唤醒（关=静默注入） | `false` |
 | `events` | 每类事件开关 | 全开 |
 
 > **关于进食同步（可选，默认关闭）**：插件可把世界里"吃完/喝完"的事件写到一个共享文件，供桥接的生命状态系统读取（她吃了饭，QQ 里的口渴/饥饿就跟着降）。**默认不配置 = 完全跳过**，不写任何文件、零副作用。若要启用，把这个字段和桥接 config 的 `intakeFile` 配成同一个绝对路径即可。
@@ -119,6 +123,7 @@ dsh plugin add github:2719419753/fishworld-buddy
 > 事件时效：正文出现【延迟】【历史补发】【时间未知】是时效标记——过期的限时事件（打工/门铃/斗地主）已过滤不叫醒；【历史补发】是 30 分钟前的旧事，行为可能失效。
 > 面板「⚠服务端有 N 条旧事件没给」：断太久服务端只返最近 50 条，漏给的条数插件补不了。
 > 睡眠模式 + 起床闹钟：睡眠中所有事件只记不叫；配 alarmAt 到点自动醒。没开睡眠时闹钟不动作。
+> 运行时睡眠状态优先于配置文件（闹钟关睡眠后要跨重启保持住）。若手动改 `cordis.patch.yml` 的 `sleeping` 不生效，删一下 `.fishworld-buddy-seen.json` 里的 `runtimeSleeping` 字段即可；面板改或闹钟触发不受影响。
 > 日志 `[redacted-key]`：密钥脱敏标记，正常。
 
 > 💡 **先填 `logPath`**：建议在配置里填一个日志路径，例如 `memory/notes/buddy.log`。它不只写日志，还会在同目录存去重缓存（`.fishworld-buddy-seen.json`）——**填了才能在 DSH 重启后保留去重状态、避免重放历史**。留空则只存内存，重启会重放最近事件。
@@ -149,6 +154,9 @@ dsh plugin add github:2719419753/fishworld-buddy
 
 <details>
 <summary>📜 Changelog（点击展开）</summary>
+
+### v2.2.2（安全与健壮性检查）
+- routeSessionId 默认改空、进食同步留空即关闭、指纹兼容秒/毫秒/ISO 时间、无目标日志去重、age 计数去重、配置模板补全。
 
 ### v2.2.1（防漏与体验加固）
 - 日志脱敏（fwr_/fw_ 密钥不落盘）、skipped 跳过旧事件统计、事件时效保护（过期限时事件不误叫醒）、起床闹钟（睡眠模式配套，到点自动醒）。
