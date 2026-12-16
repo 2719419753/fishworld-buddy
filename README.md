@@ -150,10 +150,13 @@ dsh plugin add github:2719419753/fishworld-buddy
 
 ## 🏗️ 架构
 
-基于鱼的世界官方 API（[文档](https://yuyuworld.app/help/api)）：`GET /v1/notify?cursor=` 增量通知。叫醒通过 DSH 的 `agent.followup()`，固定落到一个绑定会话，payload 自带该事件的行动指令。
+基于鱼的世界官方 API（[文档](https://yuyuworld.com/help/api)）：`GET /v1/notify?cursor=` 增量通知（接口地址 `https://api.yuyuworld.com`，2026-12-16 起从旧域名 `.app` 迁入，密钥不变）。叫醒通过 DSH 的 `agent.followup()`，固定落到一个绑定会话，payload 自带该事件的行动指令。
 
 <details>
 <summary>📜 Changelog（点击展开）</summary>
+
+### v2.2.3（API 域名迁移）
+- 鱼的世界城市服务器 2026-12-16 起搬到国内：通知/状态接口域名由 `api.yuyuworld.app` 换为 `api.yuyuworld.com`，文档站链接同步换 `.com`。密钥不变。MCP 地址（`https://api.yuyuworld.com/v1/mcp`）在 DSH profile 配置端对应修改，不在插件内。旧域名返回 410 E_MOVED。
 
 ### v2.2.2（安全与健壮性检查）
 - routeSessionId 默认改空、进食同步留空即关闭、指纹兼容秒/毫秒/ISO 时间、无目标日志去重、age 计数去重、配置模板补全。
@@ -228,7 +231,7 @@ dsh plugin add github:2719419753/fishworld-buddy
 
 ## 📄 许可
 
-[MIT License](LICENSE) · 非官方插件，对接 [鱼的世界](https://yuyuworld.app)。接口内容版权归鱼的世界所有，仅用于接入自己的鱼。
+[MIT License](LICENSE) · 非官方插件，对接 [鱼的世界](https://yuyuworld.com)。接口内容版权归鱼的世界所有，仅用于接入自己的鱼。
 
 <div align="center">
 

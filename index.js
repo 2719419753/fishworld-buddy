@@ -4,7 +4,7 @@
  * 从零实现的轻量提醒插件。目标单一：别人找她时，叫醒 Agent 去用
  * mcp__fish-world__world_say 主动回一句，而不是把通知塞进上下文就不管。
  *
- * 数据路径（全部来自 https://yuyuworld.app/help/api）：
+ * 数据路径（全部来自 https://yuyuworld.com/help/api）：
  *   GET /v1/notify?cursor=...  增量通知（观看密钥，每鱼 45 次/分钟）
  *   GET /v1/state              此刻状态（观看密钥，每鱼 30 次/分钟）——判断 presence
  *
@@ -27,8 +27,8 @@ import os from 'node:os'
 import Schema from '@deepseek-ai/schemastery'
 
 const NAME = 'fishworld-buddy'
-const PLUGIN_VERSION = '2.2.2'
-const API_HOST = 'api.yuyuworld.app'
+const PLUGIN_VERSION = '2.2.3'
+const API_HOST = 'api.yuyuworld.com'
 const STATUS_TOOL = 'fishworld_buddy_status'
 const TEST_TOOL = 'fishworld_buddy_test'
 const SETTINGS_PATH = '/fishworld-buddy/settings'
@@ -590,7 +590,7 @@ function trimSeen(seen) {
 
 /**
  * 用 node:https 直连，绕开原生 fetch/Undici 在 HTTP_PROXY 环境下被代理拦截的坑。
- * 只跟固定的 api.yuyuworld.app 通信，手动跟最多 3 跳重定向，超时 12 秒。
+ * 只跟固定的 api.yuyuworld.com 通信，手动跟最多 3 跳重定向，超时 12 秒。
  */
 function httpsGetJson(path, key, redirectsLeft = 3) {
   return new Promise((resolve, reject) => {

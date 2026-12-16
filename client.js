@@ -78,7 +78,7 @@ window.__ModuleLoader__.load({
       }, h('span', { className: 'fwb-knob', style: { left: on ? 22 : 3 } }))
     }
 
-    const CLIENT_VERSION = '2.2.2'
+    const CLIENT_VERSION = '2.2.3'
     const shortId = (id) => id ? (id.length > 20 ? id.slice(0, 8) + '…' + id.slice(-6) : id) : '—'
 
     // 会话别名（localStorage）
@@ -287,7 +287,7 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'fwb-btn ghost', disabled: busy, onClick: testWake, title: '向专属会话发一条测试唤醒' }, '🧪 测试唤醒'),
           msg ? h('span', { className: 'fwb-msg', style: { color: msg.level === 'ok' ? 'var(--ok)' : 'var(--err)' } }, msg.text) : null,
         ),
-        h('p', { className: 'fwb-foot' }, '非官方插件 · 鱼的世界 https://yuyuworld.app · 插件页 https://yuyuworld.app/plugins'),
+        h('p', { className: 'fwb-foot' }, '非官方插件 · 鱼的世界 https://yuyuworld.com · 插件页 https://yuyuworld.com/plugins'),
       )
     }
 
