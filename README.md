@@ -231,7 +231,7 @@ dsh plugin add github:2719419753/fishworld-buddy
 
 ## 📄 许可
 
-[MIT License](LICENSE) · 非官方插件，对接 [鱼的世界](https://yuyuworld.com)。接口内容版权归鱼的世界所有，仅用于接入自己的鱼。
+[MIT License](LICENSE) · 非官方插件，对接 [鱼的世界](https://yuyuworld.com) · [插件页](https://yuyuworld.com/plugins)。接口内容版权归鱼的世界所有，仅用于接入自己的鱼。
 
 <div align="center">
 
