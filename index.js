@@ -572,8 +572,6 @@ async function maybeIdleWake(ctx, s, st, agents, log) {
   }
   if (woke) {
     st.lastIdleWakeAt = now
-    st.lastWakeAt = now       // 状态工具反映最近一次叫醒（含空闲唤醒）
-    st.lastWakeKind = 'idle'
     st.todayCount += 1  // 空闲唤醒也计入今日额度
     // 成功投递不算"空转"：正常每 60 分钟叫一次、响应了 3 次不该被熔断。
     // 只有真正投递失败才累加；连续失败才熔断。
@@ -1467,19 +1465,9 @@ async function handleSettings(req, res, ctx, s, st, log) {
     s.quietHours = { start: String(input.quietHours.start || ''), end: String(input.quietHours.end || '') }
     patch.quietHours = { ...s.quietHours }
   }
-  if (typeof input.idleWakeEnabled === 'boolean') {
-    const prev = s.idleWakeEnabled
-    s.idleWakeEnabled = input.idleWakeEnabled; patch.idleWakeEnabled = input.idleWakeEnabled
-    // 关闭后重新开启：重置空闲基准，避免拿几小时前的 lastWakeAt 立刻触发
-    if (prev === false && input.idleWakeEnabled === true) st.lastIdleWakeAt = Date.now()
-  }
+  if (typeof input.idleWakeEnabled === 'boolean') { s.idleWakeEnabled = input.idleWakeEnabled; patch.idleWakeEnabled = input.idleWakeEnabled }
   if (typeof input.peakHoursEnabled === 'boolean') { s.peakHoursEnabled = input.peakHoursEnabled; patch.peakHoursEnabled = input.peakHoursEnabled }
-  if (typeof input.sleeping === 'boolean') {
-    const prev = s.sleeping
-    s.sleeping = input.sleeping; st.runtimeSleeping = input.sleeping; patch.sleeping = input.sleeping
-    // 睡了很久后唤醒：重置空闲基准，避免醒来立刻触发空闲唤醒
-    if (prev === true && input.sleeping === false) st.lastIdleWakeAt = Date.now()
-  }
+  if (typeof input.sleeping === 'boolean') { s.sleeping = input.sleeping; st.runtimeSleeping = input.sleeping; patch.sleeping = input.sleeping }
   // 只在清空闹钟时重置 lastAlarmDay；同一天改时间不重新触发
   if (typeof input.alarmAt === 'string') { const v = parseAlarmClock(input.alarmAt) ? input.alarmAt : ''; s.alarmAt = v; patch.alarmAt = v; if (!v) st.lastAlarmDay = '' }
   if (input.idleWakeMinutes !== undefined) {
