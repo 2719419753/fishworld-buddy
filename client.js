@@ -57,6 +57,14 @@ window.__ModuleLoader__.load({
 .fwb-btn.plain{background:rgba(128,128,128,.14)}
 .fwb-msg{font-size:12px;font-weight:600}
 .fwb-foot{font-size:11px;opacity:.5;margin-top:14px;text-align:center}
+.fwb-mask{position:fixed;inset:0;z-index:120;background:rgba(10,18,30,.55);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:20px}
+.fwb-modal{width:min(460px,100%);background:var(--dsw-alias-bg-elevated,var(--dsw-alias-bg,#fff));border:1px solid rgba(128,128,128,.16);border-radius:16px;box-shadow:0 24px 70px rgba(0,0,0,.35);overflow:hidden}
+.fwb-modal .hd{padding:16px 18px 10px;font-size:15px;font-weight:700;border-bottom:1px solid rgba(128,128,128,.12)}
+.fwb-modal .bd{padding:14px 18px;font-size:13px;line-height:1.7}
+.fwb-modal .bd a{display:block;padding:10px 12px;margin:8px 0;border-radius:9px;background:var(--sea-soft);color:var(--sea-d);text-decoration:none;font-weight:600;word-break:break-all}
+.fwb-modal .bd a:hover{background:var(--sea);color:#fff}
+.fwb-modal .ft{padding:10px 18px 16px;text-align:right}
+.fwb-modal .ft button{padding:7px 18px;border:none;border-radius:9px;background:linear-gradient(100deg,#0284c7,#0ea5e9);color:#fff;font-size:13px;font-weight:700;cursor:pointer}
     `
     try {
       if (typeof document !== 'undefined' && !document.getElementById('fwb-theme')) {
@@ -78,7 +86,7 @@ window.__ModuleLoader__.load({
       }, h('span', { className: 'fwb-knob', style: { left: on ? 22 : 3 } }))
     }
 
-    const CLIENT_VERSION = '2.2.4'
+    const CLIENT_VERSION = '2.2.5'
     const shortId = (id) => id ? (id.length > 20 ? id.slice(0, 8) + '…' + id.slice(-6) : id) : '—'
 
     // 会话别名（localStorage）
@@ -223,6 +231,7 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = useState(null)
       const [msg, setMsg] = useState(null)
       const [busy, setBusy] = useState(false)
+      const [updateInfo, setUpdateInfo] = useState(null)  // 检测到新版本时弹窗显示
 
       const reload = useCallback(async (force = false) => {
         if (!force && view && draft && JSON.stringify(draft) !== JSON.stringify(view)) {
@@ -272,31 +281,17 @@ window.__ModuleLoader__.load({
         finally { setBusy(false) }
       }
 
-      const [updateInfo, setUpdateInfo] = useState(null)
-      const [updating, setUpdating] = useState(false)
       const checkUpdate = async () => {
         setBusy(true); setMsg(null)
         try {
           const r = await fetch(ENDPOINT, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'checkUpdate' }) })
           const j = await r.json()
           if (!j.ok) throw new Error(j.error || '检查失败')
-          setUpdateInfo(j.update)
-          if (j.update && j.update.hasUpdate) setMsg({ level: 'ok', text: '🆕 发现新版本 ' + j.update.latest + '（当前 ' + j.update.current + '）' })
-          else setMsg({ level: 'ok', text: '✅ 已是最新版本（' + (j.update && j.update.current) + '）' })
+          const u = j.update || {}
+          if (u.hasUpdate) setUpdateInfo(u)  // 有新版本才弹窗
+          else setMsg({ level: 'ok', text: '✅ 已是最新版本（' + (u.current || '?') + '）' })
         } catch (e) { setMsg({ level: 'err', text: '检查更新失败：' + e.message }) }
         finally { setBusy(false) }
-      }
-      const doUpdate = async () => {
-        if (typeof confirm === 'function' && !confirm('将下载并覆盖插件文件，新问题需重启 DSH 才生效。覆盖前会备份。确定更新？')) return
-        setUpdating(true); setBusy(true); setMsg(null)
-        try {
-          const r = await fetch(ENDPOINT, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'doUpdate' }) })
-          const j = await r.json()
-          if (!j.ok) throw new Error(j.error || '更新失败')
-          const res = j.updateResult || {}
-          setMsg({ level: 'ok', text: '✅ 已更新 ' + (res.from || '?') + ' → ' + (res.to || '?') + '，请重启 DSH 生效（备份：' + (res.backup || '?') + '）' })
-        } catch (e) { setMsg({ level: 'err', text: '更新失败：' + e.message }) }
-        finally { setUpdating(false); setBusy(false) }
       }
 
       if (!view || !draft) {
@@ -312,11 +307,23 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'fwb-btn primary', disabled: busy, onClick: save }, busy ? '保存中…' : '💾 保存'),
           h('button', { type: 'button', className: 'fwb-btn plain', onClick: () => reload() }, '重新读取'),
           h('button', { type: 'button', className: 'fwb-btn ghost', disabled: busy, onClick: testWake, title: '向专属会话发一条测试唤醒' }, '🧪 测试唤醒'),
-          h('button', { type: 'button', className: 'fwb-btn ghost', disabled: busy, onClick: checkUpdate, title: '检查 GitHub 上的最新版本' }, '🔄 检查更新'),
-          updateInfo && updateInfo.hasUpdate ? h('button', { type: 'button', className: 'fwb-btn primary', disabled: busy || updating, onClick: doUpdate, title: '下载并覆盖插件文件，需重启 DSH 生效' }, updating ? '更新中…' : '⬆ 更新到 ' + updateInfo.latest) : null,
+          h('button', { type: 'button', className: 'fwb-btn ghost', disabled: busy, onClick: checkUpdate, title: '检查 GitHub 上是否有新版本' }, '🔄 检查更新'),
           msg ? h('span', { className: 'fwb-msg', style: { color: msg.level === 'ok' ? 'var(--ok)' : 'var(--err)' } }, msg.text) : null,
         ),
         h('p', { className: 'fwb-foot' }, '非官方插件 · 鱼的世界 https://yuyuworld.com · 插件页 https://yuyuworld.com/plugins'),
+        // 检测到新版本才弹窗：显示仓库 + 下载链接，不常驻、不自动下载
+        updateInfo ? h('div', { className: 'fwb-mask', onClick: () => setUpdateInfo(null) },
+          h('div', { className: 'fwb-modal', onClick: (e) => e.stopPropagation() },
+            h('div', { className: 'hd' }, '🆕 发现新版本'),
+            h('div', { className: 'bd' },
+              h('p', null, '当前 v' + (updateInfo.current || '?') + ' → 最新 v' + (updateInfo.latest || '?')),
+              h('p', { style: { opacity: .7, fontSize: 12 } }, '下载后手动覆盖插件目录，再重启 DSH 生效。'),
+              h('a', { href: updateInfo.repo, target: '_blank', rel: 'noopener noreferrer' }, '🔗 打开 GitHub 仓库'),
+              h('a', { href: updateInfo.download, target: '_blank', rel: 'noopener noreferrer' }, '⬇ 下载最新版 zip'),
+            ),
+            h('div', { className: 'ft' }, h('button', { type: 'button', onClick: () => setUpdateInfo(null) }, '知道了')),
+          ),
+        ) : null,
       )
     }
 
