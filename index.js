@@ -14,22 +14,19 @@
  * 硬约束：
  *   - 所有注册包在 ctx.effect，返回清理函数；异常吞掉只记日志。
  *   - 去重按 fingerprint（kind+分钟+from），避免一场对话重复叫醒。
- *   - 发呆/睡着（presence != active）时不叫醒——那种状态对方的话是留言，
- *     但 Agent 被叫醒也能回留言；这里仍叫醒，只是 payload 提示可能要等她醒。
- *     实际上 message/note 本就是跨状态可回，所以不因 presence 跳过社交事件。
+ *   - 社交事件（当面说话/私信/留言）不因 presence 跳过：对方发呆或睡着时是留言，
+ *     Agent 被叫醒也能回留言，payload 会提示可能要等她醒。
  *   - 每日额度用完降级为 inject（只注入不叫醒），不丢事件。
  */
 import { randomUUID } from 'node:crypto'
 import https from 'node:https'
-import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, renameSync, copyFileSync, statSync, unlinkSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, renameSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { fileURLToPath } from 'node:url'
 import Schema from '@deepseek-ai/schemastery'
-const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url))
 
 const NAME = 'fishworld-buddy'
-const PLUGIN_VERSION = '2.2.4'
+const PLUGIN_VERSION = '2.2.5'
 const API_HOST = 'api.yuyuworld.com'
 const STATUS_TOOL = 'fishworld_buddy_status'
 const TEST_TOOL = 'fishworld_buddy_test'
@@ -161,18 +158,17 @@ export const Config = Schema.object({
   idleWakeText: Schema.string().default('').description('空闲唤醒注入的话（空=用默认）'),
   // 去重缓存落盘路径（空=只内存）。建议填，避免重启重放
   logPath: Schema.string().default('').description('日志文件路径；同目录的 .fishworld-buddy-seen.json 存去重缓存'),
-  intakeFile: Schema.string().default('').description('与世界进食同步的共享文件路径（留空=默认 C:/Users/Administrator/qq-bridge/state/fishworld-intake.json；桥接 vitals 须配同一路径）'),
-  events: Schema.object(Object.fromEntries(
-    Object.keys(EVENT_INFO).map((k) => [k, Schema.boolean().default(true).description(EVENT_INFO[k].desc)])
-  )).description('每类事件是否处理'),
+  intakeFile: Schema.string().default('').description('进食同步共享文件路径（留空=关闭同步，零副作用；启用须与桥接 vitals 配同一路径）'),
+  // 用 any 而非 object(11类)：服务端新增的未知 kind 也要能在 events 里配 false，不被 schema 裁剪
+  events: Schema.any().default({}).description('每类事件是否处理（含服务端新增的未知 kind）'),
   // 事件定向路由（Event Routing）：把指定事件旁路投递到另一个会话（如 QQ 指令会话），
   // 用 followup 唤醒对方，形成"在 QQ 下指令 → 世界里行动 → 回 QQ 会话汇报"的闭环。
-  routeEvents: Schema.string().default('arrive,done').description('要旁路路由到 QQ 会话的事件类型，逗号分隔（如 arrive,done）；留空=不路由'),
+  routeEvents: Schema.string().default('').description('要旁路路由到 QQ 会话的事件类型，逗号分隔（如 arrive,done）；留空=不路由'),
   routeSessionId: Schema.string().default('').description('旁路路由的目标会话 id（QQ 私聊会话）；留空=不路由'),
   routeWake: Schema.boolean().default(false).description('路由到 QQ 时是否唤醒：false=静默注入（默认，不乱弹）；true=followup 唤醒（下指令后会回话，但无指令也会冒话）'),
 })
 
-function isObj(v) { return v !== null && typeof v === 'object' }
+function isObj(v) { return v !== null && typeof v === 'object' && !Array.isArray(v) }
 
 // 日志脱敏：错误里偶尔会带请求文本，绝不能让 fwr_/fw_ 密钥落盘或回显到面板。
 // 在 logger 的唯一出口统一处理，比在每个调用点脱敏更可靠（原版 3.5.0 教训）。
@@ -182,12 +178,18 @@ function redactSecrets(text) {
 
 function logger(ctx, filePath) {
   const l = ctx.logger
+  let ensured = false
   const stamp = () => { const d = new Date(); const p = (n) => String(n).padStart(2, '0'); return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}` }
   const line = (level, a) => {
     const raw = `${stamp()} [${level}] [${NAME}] ` + a.map((x) => typeof x === 'string' ? x : (() => { try { return JSON.stringify(x) } catch { return String(x) } })()).join(' ')
     const text = redactSecrets(raw)
     try { l?.[level === 'warn' ? 'warn' : 'info']?.(text) } catch {}
-    try { if (filePath) appendFileSync(filePath, text + '\n', 'utf8') } catch {}
+    try {
+      if (filePath) {
+        if (!ensured) { mkdirSync(path.dirname(filePath), { recursive: true }); ensured = true }
+        appendFileSync(filePath, text + '\n', 'utf8')
+      }
+    } catch {}
   }
   return {
     info: (...a) => line('info', a),
@@ -360,7 +362,9 @@ function loadSeen(st, log) {
     if (Array.isArray(raw?.recentEvents) && (typeof raw.savedAt !== 'number' || now - raw.savedAt < 24 * 3600e3)) {
       st.recentEvents = raw.recentEvents.slice(0, 5)
     }
-    if (raw?.pollStats && typeof raw.pollStats === 'object') st.pollStats = raw.pollStats
+    // pollStats 也要 24h TTL：隔几天打开面板不该还显示上次的老统计
+    if (raw?.pollStats && typeof raw.pollStats === 'object'
+      && (typeof raw.pollStats.time !== 'number' || now - raw.pollStats.time < 24 * 3600e3)) st.pollStats = raw.pollStats
     log?.info?.(`载入状态：去重 ${st.seen.size} 条，cursor=${st.cursor || '空'}，今日 ${st.todayCount}/${st.urgentToday}`)
   } catch (e) { log?.warn?.('载入状态失败: ' + String(e?.message || e).slice(0, 120)) }
 }
@@ -441,7 +445,7 @@ function warnOnce(st, log, key, msg) {
 // 流水落盘（原版 3.3.0 recordFacts 借鉴）：把 arrive/done 等日常流水 append 到
 // <logPath目录>/memory/notes/海湾城-事实-YYYY-MM-DD.md，相当于小鱼的日记。
 // 这是【额外】写入，不影响原有的 inject + 事件路由（QQ 汇报闭环保持不变）。
-function recordFact(s, it) {
+function recordFact(s, it, log) {
   try {
     const d = new Date()
     const day = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`
@@ -458,12 +462,13 @@ function recordFact(s, it) {
     }
     // 进食/喝水同步：把世界里的 done 事件写到共享文件，桥接 vitals 读到就降饥饿/口渴。
     // 只认"吃完/喝完/结束"这类完成语义，避免"做好了"(做饭)被误判成吃。
-    if (String(it?.kind || '') === 'done') {
+    if (String(it?.kind || '') === 'done' && s.intakeFile) {
       const ATE = /(吃|嚼|咬).{0,12}(完|结束|了)|吃完|吃一碗|吃一份|吃两个|吃几|啃完|扫光/.test(text)
       const DRANK = /(喝|饮|嗦).{0,12}(完|了|一口|大半)|喝完|泡杯茶|泡杯|沏|煮.{0,6}汤喝/.test(text)
       if (ATE || DRANK) {
         try {
           const intakeFile = s.intakeFile
+          mkdirSync(path.dirname(intakeFile), { recursive: true })  // 目录不存在时先建，否则静默失败
           let cur = {}
           try { cur = JSON.parse(readFileSync(intakeFile, 'utf8')) } catch {}
           const ts = Date.now() / 1000
@@ -472,7 +477,7 @@ function recordFact(s, it) {
           const tmp = intakeFile + '.' + process.pid + '.tmp'
           writeFileSync(tmp, JSON.stringify(cur), 'utf8')
           renameSync(tmp, intakeFile)
-        } catch {}
+        } catch (e) { log?.warn?.('进食同步写入失败：' + String(e?.message || e).slice(0, 100)) }
       }
     }
   } catch {}
@@ -556,6 +561,7 @@ async function maybeIdleWake(ctx, s, st, agents, log) {
     log.info(`空闲唤醒检查：安静 ${Math.round(silentMin)} 分钟 / 阈值 ${s.idleWakeMinutes} / 连续空转 ${st.idleFails}/${IDLE_FAIL_CIRCUIT}`)
   }
   if (silentMin < s.idleWakeMinutes) return
+  // 额度 = 社交事件 + 空闲唤醒共享；设为 0 表示禁用社交额度，空闲唤醒照常（由 idleWakeEnabled 控制）
   const capOk = s.maxNotifiesPerDay === 0 || st.todayCount < s.maxNotifiesPerDay
   if (!capOk) return
   let woke = false
@@ -566,7 +572,9 @@ async function maybeIdleWake(ctx, s, st, agents, log) {
   }
   if (woke) {
     st.lastIdleWakeAt = now
-    st.todayCount += 1
+    st.lastWakeAt = now       // 状态工具反映最近一次叫醒（含空闲唤醒）
+    st.lastWakeKind = 'idle'
+    st.todayCount += 1  // 空闲唤醒也计入今日额度
     // 成功投递不算"空转"：正常每 60 分钟叫一次、响应了 3 次不该被熔断。
     // 只有真正投递失败才累加；连续失败才熔断。
     st.idleFails = 0
@@ -855,8 +863,8 @@ async function routeEventsToChat(ctx, s, items, log) {
  * 直接验证"会话 + preset + model + MCP 工具"是否全部畅通。
  * Agent 收到后应调 world_now 看一眼并记一条动作，用户可据此判断链路是否通。
  */
-async function runTestWake(ctx, s, log) {
-  const agents = await targetAgents(ctx, s, null, log)
+async function runTestWake(ctx, s, st, log) {
+  const agents = await targetAgents(ctx, s, st || null, log)
   if (agents.length === 0) return { ok: false, message: '拿不到专属会话' }
   const text = '【鱼的世界·测试唤醒】这是一条测试消息，不是主人说话。请验证链路：用 mcp__fish-world__world_now 看一眼你此刻在哪、在做什么，然后照常收尾即可（不用回复主人、不用发动态）。如果你能看到这条并执行 world_now，说明会话、preset、model、MCP 工具都正常。'
   const payload = { id: randomUUID(), role: 'user', content: [{ type: 'text', text }], source: { kind: 'fish-world' } }
@@ -873,6 +881,8 @@ export function apply(ctx, config) {
   // 事件开关：默认全开；配置里显式 false 的关掉
   const ev = {}
   for (const k of Object.keys(EVENT_INFO)) ev[k] = config?.events?.[k] !== false
+  // 服务端新增的未知 kind：用户在 events 写 false 也要能关掉
+  if (isObj(config?.events)) for (const k of Object.keys(config.events)) ev[k] = config.events[k] !== false
   const s = {
     key: String(config?.key ?? ''),
     intervalMs: Math.max(15000, Number(config?.intervalMs ?? 30000) || 30000),
@@ -893,7 +903,7 @@ export function apply(ctx, config) {
     idleWakeMinutes: Math.max(1, Math.min(240, Number(config?.idleWakeMinutes) || 60)),
     idleWakeText: String(config?.idleWakeText || ''),
     logPath: String(config?.logPath || ''),
-    intakeFile: String(config?.intakeFile || 'C:/Users/Administrator/qq-bridge/state/fishworld-intake.json'),
+    intakeFile: String(config?.intakeFile || ''),
     events: ev,
     routeEvents: new Set(String(config?.routeEvents ?? '').split(',').map((x) => x.trim()).filter(Boolean)),
     routeSessionId: String(config?.routeSessionId || ''),
@@ -931,6 +941,8 @@ export function apply(ctx, config) {
       idleFails: st.idleFails,
       circuitUntil: st.circuitOpenUntil ? fmtTime(st.circuitOpenUntil) : '',
       createError: st.createError,
+      sleeping: s.sleeping,
+      alarmAt: s.alarmAt,
     })
     const def = {
       name: STATUS_TOOL,
@@ -958,6 +970,8 @@ export function apply(ctx, config) {
             idleFails: { type: 'number', description: '空闲唤醒连续空转次数' },
             circuitUntil: { type: 'string', description: '熔断截止时间' },
             createError: { type: 'string', description: '专属会话创建失败原因' },
+            sleeping: { type: 'boolean', description: '睡眠模式是否开启' },
+            alarmAt: { type: 'string', description: '起床闹钟时间（HH:MM，空=关）' },
           },
           additionalProperties: false,
         },
@@ -974,6 +988,7 @@ export function apply(ctx, config) {
             value.lastWakeKind ? `最近事件：${value.lastWakeKind}` : '',
             value.circuitUntil ? `空闲唤醒熔断至 ${value.circuitUntil}` : '',
             value.createError ? `⚠ 专属会话创建失败：${value.createError}` : '',
+            value.sleeping ? `睡眠模式：开启（闹钟 ${value.alarmAt || '未设'}）` : '',
             value.lastError ? `上次错误：${value.lastError}` : '上次错误：无',
           ].filter(Boolean)
           return lines.join('\n')
@@ -1003,7 +1018,7 @@ export function apply(ctx, config) {
         },
         render(_args, value) { return `${value.ok ? '✅' : '❌'} ${value.message}` },
       },
-      async execute() { return runTestWake(ctx, s, log) },
+      async execute() { return runTestWake(ctx, s, st, log) },
     }
     try { return ctx.tools.register(def) } catch (e) { log.warn('测试工具注册失败', String(e)); return () => {} }
   })
@@ -1028,7 +1043,9 @@ export function apply(ctx, config) {
     })
   })
 
-  if (!s.enabled) { log.info('disabled by config'); return }
+  // enabled=false 不提前 return：让 s.timer / rescheduleTimer 照常创建，面板启用后能立刻开始轮询。
+  // tick() 开头已有 if (!s.enabled) return，停用期间不会真正拉取。
+  if (!s.enabled) log.info('轮询已停用（enabled=false）；面板启用后自动开始')
   if (!s.key) { log.warn('key 未配置，不轮询'); return }
   // 安全防呆（原版 3.3.0 借鉴）：fw_ 是能替鱼做事/花钱的 MCP 操作密钥，拒绝使用。
   if (String(s.key).startsWith('fw_')) {
@@ -1176,7 +1193,7 @@ export function apply(ctx, config) {
         if (ok) {
           st.seen.add(fp); deliveredItems.push(it); pushRecent(st, it)  // 投递成功才标记 + 收集
           // 流水落盘：只在投递成功后写日记，避免失败重试时 .md 出现重复记录
-          if (reason === '日常流水') recordFact(s, it)
+          if (reason === '日常流水') recordFact(s, it, log)
         }
         else allDelivered = false
       }
@@ -1276,15 +1293,20 @@ function respondJson(res, status, value) {
   res.end(payload)
 }
 
-// ── 自更新（GitHub 仓库）────────────────────────────────────────────────
+// ── 版本检查（只读，不自动更新、不覆盖任何文件）────────────────────────
 const UPDATE_REPO = '2719419753/fishworld-buddy'
-const UPDATE_CDN = 'https://cdn.jsdelivr.net/gh/' + UPDATE_REPO + '@main/'
-const UPDATE_FILES = ['index.js', 'client.js', 'package.json']  // 只更新代码；cordis.patch.yml 含本地密钥配置，绝不覆盖
+const UPDATE_CDN = 'https://raw.githubusercontent.com/' + UPDATE_REPO + '/main/'
+const REPO_URL = 'https://github.com/' + UPDATE_REPO
+const DOWNLOAD_URL = REPO_URL + '/archive/refs/heads/main.zip'
 
-function httpsGetText(url, timeoutMs = 15000) {
+function httpsGetText(url, timeoutMs = 15000, redirectsLeft = 3) {
   return new Promise((resolve, reject) => {
     const req = https.get(url, { timeout: timeoutMs, headers: { 'user-agent': NAME + '-updater' } }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) { res.resume(); return httpsGetText(res.headers.location, timeoutMs).then(resolve, reject) }
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume()
+        if (redirectsLeft <= 0) return reject(new Error('重定向次数过多'))
+        return httpsGetText(res.headers.location, timeoutMs, redirectsLeft - 1).then(resolve, reject)
+      }
       if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)) }
       const chunks = []; res.on('data', (c) => chunks.push(c)); res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
     })
@@ -1297,43 +1319,21 @@ function cmpVersion(a, b) {
   for (let i = 0; i < 4; i++) { const x = pa[i] || 0, y = pb[i] || 0; if (x !== y) return x > y ? 1 : -1 }
   return 0
 }
-// 检查 GitHub 上的最新版本（读 package.json 的 version）
+// 只读检查 GitHub 最新版本；有新版本返回 hasUpdate=true + 链接，前端据此弹窗，不自动下载
 async function checkUpdate(log) {
   try {
     const txt = await httpsGetText(UPDATE_CDN + 'package.json?t=' + Date.now())
-    const remote = JSON.parse(txt)
-    const version = remote.version || ''
+    const version = (JSON.parse(txt).version) || ''
     const hasUpdate = cmpVersion(version, PLUGIN_VERSION) > 0
-    return { ok: true, current: PLUGIN_VERSION, latest: version, hasUpdate, repo: 'https://github.com/' + UPDATE_REPO }
-  } catch (e) { const msg = String(e?.message || e); log?.('warn', '检查更新失败：' + msg); return { ok: false, current: PLUGIN_VERSION, latest: '', hasUpdate: false, error: msg } }
-}
-// 下载并覆盖插件文件（先全部下载到内存，校验后再落盘，避免半截状态）
-async function doUpdate(log) {
-  const pluginDir = PLUGIN_DIR
-  const downloaded = {}
-  for (const f of UPDATE_FILES) {
-    const txt = await httpsGetText(UPDATE_CDN + f + '?t=' + Date.now())
-    if (!txt || txt.length < 20) throw new Error('下载 ' + f + ' 失败或内容为空')
-    if (f === 'package.json') { try { JSON.parse(txt) } catch { throw new Error('package.json 内容非法') } }
-    if (f === 'index.js' && !txt.includes('fishworld-buddy')) throw new Error('index.js 内容异常')
-    downloaded[f] = txt
-  }
-  // 校验通过后才备份+覆盖
-  const bakDir = path.join(pluginDir, '.update-backup-' + Date.now())
-  mkdirSync(bakDir)
-  for (const f of UPDATE_FILES) {
-    const dst = path.join(pluginDir, f)
-    if (existsSync(dst)) copyFileSync(dst, path.join(bakDir, f))
-  }
-  for (const f of UPDATE_FILES) writeFileSync(path.join(pluginDir, f), downloaded[f], 'utf8')
-  const newVer = (JSON.parse(downloaded['package.json']).version) || '(未知)'
-  return { ok: true, from: PLUGIN_VERSION, to: newVer, backup: bakDir, files: UPDATE_FILES, needRestart: true }
+    return { ok: true, current: PLUGIN_VERSION, latest: version, hasUpdate, repo: REPO_URL, download: DOWNLOAD_URL }
+  } catch (e) { const msg = String(e?.message || e); log?.warn?.('检查更新失败：' + msg); return { ok: false, current: PLUGIN_VERSION, latest: '', hasUpdate: false, error: msg, repo: REPO_URL, download: DOWNLOAD_URL } }
 }
 
 function settingsView(s, st) {
   return {
     version: PLUGIN_VERSION,
-    updateRepo: 'https://github.com/' + UPDATE_REPO,
+    updateRepo: REPO_URL,
+    updateDownload: DOWNLOAD_URL,
     enabled: s.enabled,
     keyConfigured: s.key !== '',
     sessionId: s.sessionId,
@@ -1380,7 +1380,11 @@ async function persistConfig(ctx, patch) {
   if (entry === undefined) throw new Error('拿不到当前插件条目')
   const editor = typeof ctx.get === 'function' ? ctx.get('configEditor') : undefined
   if (!isObj(editor) || typeof editor.edit !== 'function') throw new Error('这个 profile 没有 configEditor')
-  await editor.edit(entry, (current) => ({ ...current, ...patch }))
+  await editor.edit(entry, (current) => {
+    const next = { ...current, ...patch }
+    if (patch.events) next.events = { ...(current.events || {}), ...patch.events }  // events 深合并，别丢未知 key
+    return next
+  })
 }
 
 async function handleSettings(req, res, ctx, s, st, log) {
@@ -1391,41 +1395,52 @@ async function handleSettings(req, res, ctx, s, st, log) {
   }
   if (method !== 'POST') { respondJson(res, 405, { ok: false, error: '仅支持 GET/POST' }); return }
 
+  // 跨站 POST 校验：只接受本机同源 application/json，防恶意网页触发改配置
+  const headers = req.headers || {}
+  const ctype = String(headers['content-type'] || '')
+  const origin = String(headers['origin'] || '')
+  const host = String(headers['host'] || '')
+  const secFetchSite = String(headers['sec-fetch-site'] || '')
+  const remote = String(req.socket?.remoteAddress || '')
+  const originHost = (() => { try { return origin ? new URL(origin).host : '' } catch { return '' } })()
+  if (!/^(::1|::ffff:127\.|127\.)/.test(remote)
+    || !ctype.includes('application/json')
+    || (origin && originHost !== host)
+    || secFetchSite === 'cross-site') {
+    respondJson(res, 403, { ok: false, error: '仅允许本机同源 application/json 请求' })
+    return
+  }
+
   // 读 body（限 64KB）
   const chunks = []
   let size = 0
   for await (const chunk of req) {
     size += chunk.length
-    if (size > 64 * 1024) { respondJson(res, 413, { ok: false, error: 'body 太大' }); return }
+    if (size > 64 * 1024) {
+      respondJson(res, 413, { ok: false, error: 'body 太大' })  // 先回响应，再 destroy，否则客户端看到连接中断
+      try { req.destroy() } catch {}
+      return
+    }
     chunks.push(chunk)
   }
   let input
   try { input = JSON.parse(Buffer.concat(chunks).toString('utf8')) }
   catch { respondJson(res, 400, { ok: false, error: 'JSON 解析失败' }); return }
+  if (!isObj(input)) { respondJson(res, 400, { ok: false, error: '请求体必须是 JSON 对象' }); return }
 
   // 测试唤醒：不写配置，直接向专属会话发一条测试 followup
   if (input.action === 'test') {
     try {
-      const result = await runTestWake(ctx, s, log)
+      const result = await runTestWake(ctx, s, st, log)
       respondJson(res, 200, { ok: result.ok, test: result, ...settingsView(s, st) })
     } catch (e) { respondJson(res, 500, { ok: false, error: redactSecrets(String(e?.message || e)) }) }
     return
   }
 
-  // 检查 GitHub 上的最新版本
+  // 检查更新（只读，给链接让前端弹窗；不下载、不覆盖）
   if (input.action === 'checkUpdate') {
     const result = await checkUpdate(log)
-    respondJson(res, 200, { ok: result.ok, update: result, ...settingsView(s, st) })
-    return
-  }
-
-  // 下载并覆盖插件文件（备份后写入；需重启 DSH 生效）
-  if (input.action === 'doUpdate') {
-    try {
-      const result = await doUpdate(log)
-      log.info('插件自更新完成：' + result.from + ' -> ' + result.to + '，备份在 ' + result.backup)
-      respondJson(res, 200, { ok: true, updateResult: result, ...settingsView(s, st) })
-    } catch (e) { respondJson(res, 500, { ok: false, error: redactSecrets(String(e?.message || e)) }) }
+    respondJson(res, 200, { ok: result.ok, error: result.error || '', update: result, ...settingsView(s, st) })
     return
   }
 
@@ -1452,9 +1467,20 @@ async function handleSettings(req, res, ctx, s, st, log) {
     s.quietHours = { start: String(input.quietHours.start || ''), end: String(input.quietHours.end || '') }
     patch.quietHours = { ...s.quietHours }
   }
-  if (typeof input.idleWakeEnabled === 'boolean') { s.idleWakeEnabled = input.idleWakeEnabled; patch.idleWakeEnabled = input.idleWakeEnabled }
+  if (typeof input.idleWakeEnabled === 'boolean') {
+    const prev = s.idleWakeEnabled
+    s.idleWakeEnabled = input.idleWakeEnabled; patch.idleWakeEnabled = input.idleWakeEnabled
+    // 关闭后重新开启：重置空闲基准，避免拿几小时前的 lastWakeAt 立刻触发
+    if (prev === false && input.idleWakeEnabled === true) st.lastIdleWakeAt = Date.now()
+  }
   if (typeof input.peakHoursEnabled === 'boolean') { s.peakHoursEnabled = input.peakHoursEnabled; patch.peakHoursEnabled = input.peakHoursEnabled }
-  if (typeof input.sleeping === 'boolean') { s.sleeping = input.sleeping; st.runtimeSleeping = input.sleeping; patch.sleeping = input.sleeping }
+  if (typeof input.sleeping === 'boolean') {
+    const prev = s.sleeping
+    s.sleeping = input.sleeping; st.runtimeSleeping = input.sleeping; patch.sleeping = input.sleeping
+    // 睡了很久后唤醒：重置空闲基准，避免醒来立刻触发空闲唤醒
+    if (prev === true && input.sleeping === false) st.lastIdleWakeAt = Date.now()
+  }
+  // 只在清空闹钟时重置 lastAlarmDay；同一天改时间不重新触发
   if (typeof input.alarmAt === 'string') { const v = parseAlarmClock(input.alarmAt) ? input.alarmAt : ''; s.alarmAt = v; patch.alarmAt = v; if (!v) st.lastAlarmDay = '' }
   if (input.idleWakeMinutes !== undefined) {
     const v = Math.max(1, Math.min(240, Number(input.idleWakeMinutes) || 60))
@@ -1468,8 +1494,9 @@ async function handleSettings(req, res, ctx, s, st, log) {
   if (typeof input.routeSessionId === 'string') { s.routeSessionId = input.routeSessionId; patch.routeSessionId = input.routeSessionId }
   if (typeof input.routeWake === 'boolean') { s.routeWake = input.routeWake; patch.routeWake = input.routeWake }
   if (isObj(input.events)) {
-    for (const k of Object.keys(EVENT_INFO)) {
-      if (typeof input.events[k] === 'boolean') { s.events[k] = input.events[k]; patch.events = patch.events || {}; patch.events[k] = input.events[k] }
+    // 遍历全部提交的 key（含未知 kind），不要只按 EVENT_INFO
+    for (const [k, v] of Object.entries(input.events)) {
+      if (typeof v === 'boolean') { s.events[k] = v; patch.events = patch.events || {}; patch.events[k] = v }
     }
   }
   // 安全：面板不提供改 key 的入口。密钥只能在 cordis.patch.yml 里填，
