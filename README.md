@@ -160,7 +160,6 @@ dsh plugin add github:2719419753/fishworld-buddy
 ### v2.2.5（审查修复）
 - 修真 bug：enabled=false 不再提前 return（面板启用后能立刻开始轮询，tick 里已有停用判断）；跨站 POST 加同源校验（Origin/Host/sec-fetch/content-type）。
 - 额度语义：空闲唤醒与社交事件共享 `maxNotifiesPerDay` 总额度（两者都计入）；设为 0 只禁社交、空闲唤醒照常；alarmAt 只在清空时重置 lastAlarmDay（同一天改时间不重复触发）。
-- 空闲唤醒也更新 lastWakeAt/lastWakeKind（状态工具能反映）；睡眠唤醒、空闲唤醒重新开启时重置空闲基准，避免醒来/开启就立刻触发。
 - 413 先回响应再 destroy；isObj 排除数组（防止 `[]` 绕过请求校验）。
 - recordFact 写进食同步前 mkdir + 失败 warn；logger 首次写日志前建目录；状态工具加 sleeping/alarmAt 字段。
 - body 超 64KB 时 destroy 请求；persistConfig 的 events 深合并（不丢未知 key）；input 非 JSON 对象时返回 400（不再 TypeError）。
