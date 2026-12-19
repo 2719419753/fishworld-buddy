@@ -78,7 +78,7 @@ window.__ModuleLoader__.load({
       }, h('span', { className: 'fwb-knob', style: { left: on ? 22 : 3 } }))
     }
 
-    const CLIENT_VERSION = '2.2.3'
+    const CLIENT_VERSION = '2.2.4'
     const shortId = (id) => id ? (id.length > 20 ? id.slice(0, 8) + '…' + id.slice(-6) : id) : '—'
 
     // 会话别名（localStorage）
@@ -272,6 +272,33 @@ window.__ModuleLoader__.load({
         finally { setBusy(false) }
       }
 
+      const [updateInfo, setUpdateInfo] = useState(null)
+      const [updating, setUpdating] = useState(false)
+      const checkUpdate = async () => {
+        setBusy(true); setMsg(null)
+        try {
+          const r = await fetch(ENDPOINT, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'checkUpdate' }) })
+          const j = await r.json()
+          if (!j.ok) throw new Error(j.error || '检查失败')
+          setUpdateInfo(j.update)
+          if (j.update && j.update.hasUpdate) setMsg({ level: 'ok', text: '🆕 发现新版本 ' + j.update.latest + '（当前 ' + j.update.current + '）' })
+          else setMsg({ level: 'ok', text: '✅ 已是最新版本（' + (j.update && j.update.current) + '）' })
+        } catch (e) { setMsg({ level: 'err', text: '检查更新失败：' + e.message }) }
+        finally { setBusy(false) }
+      }
+      const doUpdate = async () => {
+        if (typeof confirm === 'function' && !confirm('将下载并覆盖插件文件，新问题需重启 DSH 才生效。覆盖前会备份。确定更新？')) return
+        setUpdating(true); setBusy(true); setMsg(null)
+        try {
+          const r = await fetch(ENDPOINT, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'doUpdate' }) })
+          const j = await r.json()
+          if (!j.ok) throw new Error(j.error || '更新失败')
+          const res = j.updateResult || {}
+          setMsg({ level: 'ok', text: '✅ 已更新 ' + (res.from || '?') + ' → ' + (res.to || '?') + '，请重启 DSH 生效（备份：' + (res.backup || '?') + '）' })
+        } catch (e) { setMsg({ level: 'err', text: '更新失败：' + e.message }) }
+        finally { setUpdating(false); setBusy(false) }
+      }
+
       if (!view || !draft) {
         return h('div', { className: 'fwb-card fwb' }, h('p', { className: 'fwb-sub' }, msg ? msg.text : '正在读取设置…'))
       }
@@ -285,6 +312,8 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'fwb-btn primary', disabled: busy, onClick: save }, busy ? '保存中…' : '💾 保存'),
           h('button', { type: 'button', className: 'fwb-btn plain', onClick: () => reload() }, '重新读取'),
           h('button', { type: 'button', className: 'fwb-btn ghost', disabled: busy, onClick: testWake, title: '向专属会话发一条测试唤醒' }, '🧪 测试唤醒'),
+          h('button', { type: 'button', className: 'fwb-btn ghost', disabled: busy, onClick: checkUpdate, title: '检查 GitHub 上的最新版本' }, '🔄 检查更新'),
+          updateInfo && updateInfo.hasUpdate ? h('button', { type: 'button', className: 'fwb-btn primary', disabled: busy || updating, onClick: doUpdate, title: '下载并覆盖插件文件，需重启 DSH 生效' }, updating ? '更新中…' : '⬆ 更新到 ' + updateInfo.latest) : null,
           msg ? h('span', { className: 'fwb-msg', style: { color: msg.level === 'ok' ? 'var(--ok)' : 'var(--err)' } }, msg.text) : null,
         ),
         h('p', { className: 'fwb-foot' }, '非官方插件 · 鱼的世界 https://yuyuworld.com · 插件页 https://yuyuworld.com/plugins'),
