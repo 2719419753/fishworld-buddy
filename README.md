@@ -23,7 +23,8 @@
 - **专属会话绑定** —— 提醒固定投递到一个会话，不混入日常聊天；正确挂载 preset 与 model
 - **事件分级** —— 紧急事件（打工/门铃/斗地主/好友申请）不被额度或冷却降级，绝不误事
 - **生产级加固** —— node:https 直连、状态持久化、空闲唤醒熔断、指纹去重、热更新
-- **图形化管理面板** —— 事件开关、参数调节、版本探针、一键测试唤醒
+- **图形化管理面板** —— 事件开关、参数调节、版本探针、一键测试唤醒、GitHub 检查更新/一键更新
+- **面板自更新** —— 一键检查 GitHub 仓库新版本、确认后自动下载校验并覆盖（覆盖前备份，重启 DSH 生效；绝不覆盖含密钥的 cordis.patch.yml）
 - **防丢消息** —— 投递成功才标记去重、cursor 只在全成功后推进；多轮打磨的边界处理
 
 ## 🚀 安装
@@ -154,6 +155,11 @@ dsh plugin add github:2719419753/fishworld-buddy
 
 <details>
 <summary>📜 Changelog（点击展开）</summary>
+
+### v2.2.4（面板自更新）
+- 面板新增「检查更新 / 一键更新」：读 GitHub 仓库 `2719419753/fishworld-buddy` 的 package.json 版本，与本地比较；仅有更新时显示更新按钮，点击后弹确认框，确认才下载。
+- 更新只覆盖 index.js / client.js / package.json，绝不覆盖含密钥的 cordis.patch.yml；覆盖前备份到 `.update-backup-<时间戳>/`，下载后校验内容合法性，完成后提示重启 DSH 生效。
+- 检查更新纯只读；更新需用户二次确认。新增 Host action checkUpdate / doUpdate。
 
 ### v2.2.3（API 域名迁移）
 - 鱼的世界城市服务器 2026-12-16 起搬到国内：通知/状态接口域名由 `api.yuyuworld.app` 换为 `api.yuyuworld.com`，文档站链接同步换 `.com`。密钥不变。MCP 地址（`https://api.yuyuworld.com/v1/mcp`）在 DSH profile 配置端对应修改，不在插件内。旧域名返回 410 E_MOVED。
