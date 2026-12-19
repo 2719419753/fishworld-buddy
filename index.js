@@ -21,13 +21,15 @@
  */
 import { randomUUID } from 'node:crypto'
 import https from 'node:https'
-import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, renameSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, renameSync, copyFileSync, statSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import { fileURLToPath } from 'node:url'
 import Schema from '@deepseek-ai/schemastery'
+const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url))
 
 const NAME = 'fishworld-buddy'
-const PLUGIN_VERSION = '2.2.3'
+const PLUGIN_VERSION = '2.2.4'
 const API_HOST = 'api.yuyuworld.com'
 const STATUS_TOOL = 'fishworld_buddy_status'
 const TEST_TOOL = 'fishworld_buddy_test'
@@ -159,7 +161,7 @@ export const Config = Schema.object({
   idleWakeText: Schema.string().default('').description('空闲唤醒注入的话（空=用默认）'),
   // 去重缓存落盘路径（空=只内存）。建议填，避免重启重放
   logPath: Schema.string().default('').description('日志文件路径；同目录的 .fishworld-buddy-seen.json 存去重缓存'),
-  intakeFile: Schema.string().default('').description('进食同步共享文件路径（留空=关闭同步，零副作用；启用须与桥接 vitals 配同一路径）'),
+  intakeFile: Schema.string().default('').description('与世界进食同步的共享文件路径（留空=默认 C:/Users/Administrator/qq-bridge/state/fishworld-intake.json；桥接 vitals 须配同一路径）'),
   events: Schema.object(Object.fromEntries(
     Object.keys(EVENT_INFO).map((k) => [k, Schema.boolean().default(true).description(EVENT_INFO[k].desc)])
   )).description('每类事件是否处理'),
@@ -456,7 +458,7 @@ function recordFact(s, it) {
     }
     // 进食/喝水同步：把世界里的 done 事件写到共享文件，桥接 vitals 读到就降饥饿/口渴。
     // 只认"吃完/喝完/结束"这类完成语义，避免"做好了"(做饭)被误判成吃。
-    if (String(it?.kind || '') === 'done' && s.intakeFile) {
+    if (String(it?.kind || '') === 'done') {
       const ATE = /(吃|嚼|咬).{0,12}(完|结束|了)|吃完|吃一碗|吃一份|吃两个|吃几|啃完|扫光/.test(text)
       const DRANK = /(喝|饮|嗦).{0,12}(完|了|一口|大半)|喝完|泡杯茶|泡杯|沏|煮.{0,6}汤喝/.test(text)
       if (ATE || DRANK) {
@@ -891,7 +893,7 @@ export function apply(ctx, config) {
     idleWakeMinutes: Math.max(1, Math.min(240, Number(config?.idleWakeMinutes) || 60)),
     idleWakeText: String(config?.idleWakeText || ''),
     logPath: String(config?.logPath || ''),
-    intakeFile: String(config?.intakeFile || ''),
+    intakeFile: String(config?.intakeFile || 'C:/Users/Administrator/qq-bridge/state/fishworld-intake.json'),
     events: ev,
     routeEvents: new Set(String(config?.routeEvents ?? '').split(',').map((x) => x.trim()).filter(Boolean)),
     routeSessionId: String(config?.routeSessionId || ''),
@@ -1274,9 +1276,64 @@ function respondJson(res, status, value) {
   res.end(payload)
 }
 
+// ── 自更新（GitHub 仓库）────────────────────────────────────────────────
+const UPDATE_REPO = '2719419753/fishworld-buddy'
+const UPDATE_CDN = 'https://cdn.jsdelivr.net/gh/' + UPDATE_REPO + '@main/'
+const UPDATE_FILES = ['index.js', 'client.js', 'package.json']  // 只更新代码；cordis.patch.yml 含本地密钥配置，绝不覆盖
+
+function httpsGetText(url, timeoutMs = 15000) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { timeout: timeoutMs, headers: { 'user-agent': NAME + '-updater' } }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) { res.resume(); return httpsGetText(res.headers.location, timeoutMs).then(resolve, reject) }
+      if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)) }
+      const chunks = []; res.on('data', (c) => chunks.push(c)); res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    })
+    req.on('timeout', () => req.destroy(new Error('请求超时')))
+    req.on('error', reject)
+  })
+}
+function cmpVersion(a, b) {
+  const pa = String(a || '').split('.').map(Number), pb = String(b || '').split('.').map(Number)
+  for (let i = 0; i < 4; i++) { const x = pa[i] || 0, y = pb[i] || 0; if (x !== y) return x > y ? 1 : -1 }
+  return 0
+}
+// 检查 GitHub 上的最新版本（读 package.json 的 version）
+async function checkUpdate(log) {
+  try {
+    const txt = await httpsGetText(UPDATE_CDN + 'package.json?t=' + Date.now())
+    const remote = JSON.parse(txt)
+    const version = remote.version || ''
+    const hasUpdate = cmpVersion(version, PLUGIN_VERSION) > 0
+    return { ok: true, current: PLUGIN_VERSION, latest: version, hasUpdate, repo: 'https://github.com/' + UPDATE_REPO }
+  } catch (e) { const msg = String(e?.message || e); log?.('warn', '检查更新失败：' + msg); return { ok: false, current: PLUGIN_VERSION, latest: '', hasUpdate: false, error: msg } }
+}
+// 下载并覆盖插件文件（先全部下载到内存，校验后再落盘，避免半截状态）
+async function doUpdate(log) {
+  const pluginDir = PLUGIN_DIR
+  const downloaded = {}
+  for (const f of UPDATE_FILES) {
+    const txt = await httpsGetText(UPDATE_CDN + f + '?t=' + Date.now())
+    if (!txt || txt.length < 20) throw new Error('下载 ' + f + ' 失败或内容为空')
+    if (f === 'package.json') { try { JSON.parse(txt) } catch { throw new Error('package.json 内容非法') } }
+    if (f === 'index.js' && !txt.includes('fishworld-buddy')) throw new Error('index.js 内容异常')
+    downloaded[f] = txt
+  }
+  // 校验通过后才备份+覆盖
+  const bakDir = path.join(pluginDir, '.update-backup-' + Date.now())
+  mkdirSync(bakDir)
+  for (const f of UPDATE_FILES) {
+    const dst = path.join(pluginDir, f)
+    if (existsSync(dst)) copyFileSync(dst, path.join(bakDir, f))
+  }
+  for (const f of UPDATE_FILES) writeFileSync(path.join(pluginDir, f), downloaded[f], 'utf8')
+  const newVer = (JSON.parse(downloaded['package.json']).version) || '(未知)'
+  return { ok: true, from: PLUGIN_VERSION, to: newVer, backup: bakDir, files: UPDATE_FILES, needRestart: true }
+}
+
 function settingsView(s, st) {
   return {
     version: PLUGIN_VERSION,
+    updateRepo: 'https://github.com/' + UPDATE_REPO,
     enabled: s.enabled,
     keyConfigured: s.key !== '',
     sessionId: s.sessionId,
@@ -1351,6 +1408,23 @@ async function handleSettings(req, res, ctx, s, st, log) {
     try {
       const result = await runTestWake(ctx, s, log)
       respondJson(res, 200, { ok: result.ok, test: result, ...settingsView(s, st) })
+    } catch (e) { respondJson(res, 500, { ok: false, error: redactSecrets(String(e?.message || e)) }) }
+    return
+  }
+
+  // 检查 GitHub 上的最新版本
+  if (input.action === 'checkUpdate') {
+    const result = await checkUpdate(log)
+    respondJson(res, 200, { ok: result.ok, update: result, ...settingsView(s, st) })
+    return
+  }
+
+  // 下载并覆盖插件文件（备份后写入；需重启 DSH 生效）
+  if (input.action === 'doUpdate') {
+    try {
+      const result = await doUpdate(log)
+      log.info('插件自更新完成：' + result.from + ' -> ' + result.to + '，备份在 ' + result.backup)
+      respondJson(res, 200, { ok: true, updateResult: result, ...settingsView(s, st) })
     } catch (e) { respondJson(res, 500, { ok: false, error: redactSecrets(String(e?.message || e)) }) }
     return
   }
