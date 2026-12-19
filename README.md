@@ -8,7 +8,7 @@
 
 一个 [DeepSeek Harness](https://github.com/deepseek-ai) 插件：监听鱼世界的实时事件，叫醒你的专属 Agent，并给出每类事件的明确行动指令——它会用 `world_*` 工具真的去回话、开门、处理打工、打牌。
 
-[![version](https://img.shields.io/badge/version-2.2.2-blue.svg)](package.json)
+[![version](https://img.shields.io/badge/version-2.2.5-blue.svg)](package.json)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![platform](https://img.shields.io/badge/platform-DeepSeek%20Harness-orange.svg)](https://github.com/deepseek-ai)
 [![node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
@@ -23,8 +23,7 @@
 - **专属会话绑定** —— 提醒固定投递到一个会话，不混入日常聊天；正确挂载 preset 与 model
 - **事件分级** —— 紧急事件（打工/门铃/斗地主/好友申请）不被额度或冷却降级，绝不误事
 - **生产级加固** —— node:https 直连、状态持久化、空闲唤醒熔断、指纹去重、热更新
-- **图形化管理面板** —— 事件开关、参数调节、版本探针、一键测试唤醒、GitHub 检查更新/一键更新
-- **面板自更新** —— 一键检查 GitHub 仓库新版本、确认后自动下载校验并覆盖（覆盖前备份，重启 DSH 生效；绝不覆盖含密钥的 cordis.patch.yml）
+- **图形化管理面板** —— 事件开关、参数调节、版本探针、一键测试唤醒、版本检查（有新版本才弹窗给链接）
 - **防丢消息** —— 投递成功才标记去重、cursor 只在全成功后推进；多轮打磨的边界处理
 
 ## 🚀 安装
@@ -77,14 +76,16 @@ dsh plugin add github:2719419753/fishworld-buddy
 
 > ⚠️ 不要填 `fw_` 开头的 MCP 操作密钥——它能替你的鱼说话、做事、花钱。
 
-| 字段 | 含义 | 默认 |
+> 下表"当前配置值"取自本机 profile；代码内置默认与之不同（见 `cordis.patch.yml` 覆盖）。
+
+| 字段 | 含义 | 当前配置值 |
 |---|---|---|
 | `key` | `fwr_` 只读观看密钥 | 必填 |
 | `sessionId` | 专属会话 id | `session-fishworld-buddy` |
 | `sessionCwd` | 专属会话工作目录 | 当前 profile |
 | `agentPreset` | 会话预设 id | `qq-chat-v2` |
 | `intervalMs` | 轮询间隔（最小 15000） | `30000` |
-| `maxNotifiesPerDay` | 每日叫醒上限（社交事件） | `200` |
+| `maxNotifiesPerDay` | 每日叫醒上限（社交 + 空闲共享） | `200` |
 | `talkCooldownMs` | 同人说话冷却 | `120000` |
 | `quietHours` | 免打扰时段 `{start, end}` | 全天 |
 | `idleWakeEnabled` / `idleWakeMinutes` | 空闲唤醒 | `true` / `40` |
@@ -100,7 +101,7 @@ dsh plugin add github:2719419753/fishworld-buddy
 
 > **关于进食同步（可选，默认关闭）**：插件可把世界里"吃完/喝完"的事件写到一个共享文件，供桥接的生命状态系统读取（她吃了饭，QQ 里的口渴/饥饿就跟着降）。**默认不配置 = 完全跳过**，不写任何文件、零副作用。若要启用，把这个字段和桥接 config 的 `intakeFile` 配成同一个绝对路径即可。
 
-> **关于每日额度设为 0**：`maxNotifiesPerDay` 只限制「社交事件」（当面说话 / 私信 / 留言等）。设为 0 后，Agent 不再因别人搭话而叫醒（社交消息只静默注入上下文）；但「空闲唤醒」不受此额度限制，只要 `idleWakeEnabled` 开启，它依然会每隔 N 分钟主动去世界里看看。若连空闲唤醒都不想要，请单独关闭 `idleWakeEnabled`。
+> **关于每日额度**：`maxNotifiesPerDay` 限制的是「社交事件 + 空闲唤醒」的**共享总数**——两者都计入当天额度，用完就不再叫醒。设为 0 表示不限制社交额度（社交消息只静默注入上下文），**空闲唤醒照常**，只要 `idleWakeEnabled` 开启就会按 `idleWakeMinutes` 主动去世界里看。若不想空闲唤醒，请单独关闭 `idleWakeEnabled`。
 
 面板路径：**设置 → 插件 → 鱼的世界伙伴**，可图形化修改以上参数并即时生效。
 
@@ -156,10 +157,18 @@ dsh plugin add github:2719419753/fishworld-buddy
 <details>
 <summary>📜 Changelog（点击展开）</summary>
 
-### v2.2.4（面板自更新）
-- 面板新增「检查更新 / 一键更新」：读 GitHub 仓库 `2719419753/fishworld-buddy` 的 package.json 版本，与本地比较；仅有更新时显示更新按钮，点击后弹确认框，确认才下载。
-- 更新只覆盖 index.js / client.js / package.json，绝不覆盖含密钥的 cordis.patch.yml；覆盖前备份到 `.update-backup-<时间戳>/`，下载后校验内容合法性，完成后提示重启 DSH 生效。
-- 检查更新纯只读；更新需用户二次确认。新增 Host action checkUpdate / doUpdate。
+### v2.2.5（审查修复）
+- 修真 bug：enabled=false 不再提前 return（面板启用后能立刻开始轮询，tick 里已有停用判断）；跨站 POST 加同源校验（Origin/Host/sec-fetch/content-type）。
+- 额度语义：空闲唤醒与社交事件共享 `maxNotifiesPerDay` 总额度（两者都计入）；设为 0 只禁社交、空闲唤醒照常；alarmAt 只在清空时重置 lastAlarmDay（同一天改时间不重复触发）。
+- 空闲唤醒也更新 lastWakeAt/lastWakeKind（状态工具能反映）；睡眠唤醒、空闲唤醒重新开启时重置空闲基准，避免醒来/开启就立刻触发。
+- 413 先回响应再 destroy；isObj 排除数组（防止 `[]` 绕过请求校验）。
+- recordFact 写进食同步前 mkdir + 失败 warn；logger 首次写日志前建目录；状态工具加 sleeping/alarmAt 字段。
+- body 超 64KB 时 destroy 请求；persistConfig 的 events 深合并（不丢未知 key）；input 非 JSON 对象时返回 400（不再 TypeError）。
+
+### v2.2.4（版本检查提示）
+- 面板新增「🔄 检查更新」按钮：只读检查 GitHub 仓库 `2719419753/fishworld-buddy` 的 package.json 版本，与本地比较。**只有检测到新版本才弹窗**，弹窗内给「打开 GitHub 仓库」和「下载最新版 zip」两个链接，用户自己下载覆盖并重启 DSH。不自动下载、不覆盖任何文件、链接不常驻面板（不影响美观）。
+- 从干净的 2.2.3 基线重建，顺带修复审查发现的几处：events 改 `Schema.any()` + 保存遍历全部 key（未知 kind 的 false 能关掉）；routeEvents Schema 默认改空串；pollStats 恢复加 24h TTL；runTestWake 传 st 让 createError 能写回。
+- 接口路径确认：`GET /v1/notify` 仍 200（`/v1/mcp` 是 MCP 端点只收 POST），路径不变。
 
 ### v2.2.3（API 域名迁移）
 - 鱼的世界城市服务器 2026-12-16 起搬到国内：通知/状态接口域名由 `api.yuyuworld.app` 换为 `api.yuyuworld.com`，文档站链接同步换 `.com`。密钥不变。MCP 地址（`https://api.yuyuworld.com/v1/mcp`）在 DSH profile 配置端对应修改，不在插件内。旧域名返回 410 E_MOVED。
