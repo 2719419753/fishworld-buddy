@@ -27,15 +27,28 @@
         # 空闲唤醒：安静 N 分钟后主动叫一次（false=关闭）
         idleWakeEnabled: true
         idleWakeMinutes: 60
+        # 空闲唤醒注入的话（留空=用默认）
         idleWakeText: ''
         # 去重缓存落盘路径（建议填，避免重启重放）；空=只在内存
         logPath: ''
-        # 睡眠模式：一键完全静默（不唤醒、只记不叫）
+        # 睡眠模式：默认只屏蔽空闲唤醒，事件照常叫醒
         sleeping: false
+        # 睡觉时是否连事件也静默（false=事件照常叫醒，true=完全静默）
+        sleepSilent: false
         # 起床闹钟 HH:MM（到点若在睡眠则自动醒，留空=关）
         alarmAt: ''
         # 峰谷模式：高峰时段跳过空闲唤醒省钱
         peakHoursEnabled: false
+        # 峰谷时段（留空用默认：工作日 9-12/14-18、周末全天闲）
+        # peakHours:
+        #   weekday: [['09:00', '12:00'], ['14:00', '18:00']]
+        #   weekendPeak: false
+        # 延迟/过期标记阈值（分钟；过期自动取 max(delayMinutes, 你的值)）
+        delayMinutes: 5
+        expireMinutes: 30
+        # 事件显示名（只改显示不改策略，留空=用默认名）
+        # eventLabels:
+        #   cards: '轮到出牌'
         # 进食同步共享文件路径（留空=关闭；启用须与桥接 vitals 配同一路径）
         intakeFile: ''
         # 事件路由到 QQ：要路由的事件（逗号分隔，留空=不路由）
