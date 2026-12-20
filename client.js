@@ -199,7 +199,8 @@ window.__ModuleLoader__.load({
             h('input', { className: 'fwb-in sm', placeholder: '07:00', value: qh.end || '', onChange: (e) => setQuiet('end', e.target.value) }),
           )),
         h('p', { className: 'fwb-note' }, '该时段内只记录不叫醒；留空则不启用（全天照常叫醒）。'),
-        h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '睡眠模式（完全静默：不唤醒、只记不叫）'), h(Switch, { on: !!view.sleeping, onClick: () => setParam('sleeping', !view.sleeping) })),
+        h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '睡眠模式（屏蔽空闲唤醒）'), h(Switch, { on: !!view.sleeping, onClick: () => setParam('sleeping', !view.sleeping) })),
+        view.sleeping ? h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '　└ 睡觉时完全静默（连事件也只注入）'), h(Switch, { on: !!view.sleepSilent, onClick: () => setParam('sleepSilent', !view.sleepSilent) })) : null,
         h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '起床闹钟（到点自动醒，留空=关）'), h('input', { className: 'fwb-in sm', placeholder: '07:00', title: '格式 HH:MM；到点若处于睡眠模式则自动叫醒并关闭睡眠', value: view.alarmAt || '', onChange: (e) => setParam('alarmAt', e.target.value) })),
         h('p', { className: 'fwb-note' }, '格式须为 HH:MM（如 07:00），少一位会被忽略。'),
         // 空闲唤醒
@@ -257,7 +258,7 @@ window.__ModuleLoader__.load({
             enabled: draft.enabled, intervalMs: draft.intervalMs,
             maxNotifiesPerDay: draft.maxNotifiesPerDay, talkCooldownMs: draft.talkCooldownMs,
             quietHours: draft.quietHours,
-            idleWakeEnabled: draft.idleWakeEnabled, idleWakeMinutes: draft.idleWakeMinutes, peakHoursEnabled: draft.peakHoursEnabled, sleeping: draft.sleeping, alarmAt: draft.alarmAt,
+            idleWakeEnabled: draft.idleWakeEnabled, idleWakeMinutes: draft.idleWakeMinutes, peakHoursEnabled: draft.peakHoursEnabled, sleeping: draft.sleeping, sleepSilent: draft.sleepSilent, alarmAt: draft.alarmAt,
             routeEvents: draft.routeEvents, routeSessionId: draft.routeSessionId, routeWake: draft.routeWake,
             events: draft.events,
           }
