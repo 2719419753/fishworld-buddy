@@ -135,6 +135,13 @@ export const EVENT_INFO = {
   feed: { name: '动态状态', desc: '你的动态审核/删除', urgent: false },
 }
 
+// 事件显示名：自定义优先，回退到 EVENT_INFO.name。只改显示，不改任何策略。
+function eventLabel(kind, labels) {
+  const custom = isObj(labels) ? labels[kind] : ''
+  const fallback = EVENT_INFO[kind]?.name || String(kind || '事件')
+  return typeof custom === 'string' && custom.trim() !== '' ? custom.trim() : fallback
+}
+
 export const Config = Schema.object({
   key: Schema.string().default('').description('鱼的世界观看密钥（fwr_ 开头，只读）'),
   intervalMs: Schema.number().default(30000).description('轮询间隔毫秒，最小 15000'),
@@ -151,16 +158,21 @@ export const Config = Schema.object({
   }).description('免打扰时段，start/end 形如 23:00；留空=全天可叫醒'),
   // 空闲唤醒：安静 N 分钟后主动叫一次
   idleWakeEnabled: Schema.boolean().default(false).description('是否启用空闲唤醒'),
-  sleeping: Schema.boolean().default(false).description('睡眠模式：临时完全静默（不空闲唤醒、所有事件只注入不叫醒）'),
+  sleeping: Schema.boolean().default(false).description('睡眠模式：默认屏蔽空闲唤醒（事件是否叫醒看 sleepSilent）'),
+  sleepSilent: Schema.boolean().default(false).description('睡觉时是否连事件也不叫醒：false=只屏蔽空闲唤醒（默认），true=完全静默'),
   alarmAt: Schema.string().default('').description('起床闹钟（HH:MM，如 07:00）：到点若处于睡眠模式则自动叫醒并关闭睡眠；留空=关闭'),
   idleWakeMinutes: Schema.number().default(60).description('安静多少分钟后主动叫醒（1-240）'),
-  peakHoursEnabled: Schema.boolean().default(false).description('峰谷模式：工作日9-12/14-18点跳过空闲唤醒省钱（默认关）'),
+  peakHoursEnabled: Schema.boolean().default(false).description('峰谷模式：高峰时段跳过空闲唤醒省钱（默认关）'),
+  peakHours: Schema.any().default({}).description('峰谷时段，如 {"weekday":[["09:00","12:00"],["14:00","18:00"]],"weekendPeak":false}；留空用默认（工作日 9-12/14-18，周末全天闲）'),
   idleWakeText: Schema.string().default('').description('空闲唤醒注入的话（空=用默认）'),
+  delayMinutes: Schema.number().default(5).min(1).description('延迟标记阈值（分钟）'),
+  expireMinutes: Schema.number().default(30).min(1).description('限时事件过期阈值（分钟，须 ≥ delayMinutes）'),
   // 去重缓存落盘路径（空=只内存）。建议填，避免重启重放
   logPath: Schema.string().default('').description('日志文件路径；同目录的 .fishworld-buddy-seen.json 存去重缓存'),
   intakeFile: Schema.string().default('').description('进食同步共享文件路径（留空=关闭同步，零副作用；启用须与桥接 vitals 配同一路径）'),
   // 用 any 而非 object(11类)：服务端新增的未知 kind 也要能在 events 里配 false，不被 schema 裁剪
   events: Schema.any().default({}).description('每类事件是否处理（含服务端新增的未知 kind）'),
+  eventLabels: Schema.any().default({}).description('事件显示名 Map<kind,string>，如 {"cards":"轮到出牌"}；只改显示不改策略'),
   // 事件定向路由（Event Routing）：把指定事件旁路投递到另一个会话（如 QQ 指令会话），
   // 用 followup 唤醒对方，形成"在 QQ 下指令 → 世界里行动 → 回 QQ 会话汇报"的闭环。
   routeEvents: Schema.string().default('').description('要旁路路由到 QQ 会话的事件类型，逗号分隔（如 arrive,done）；留空=不路由'),
@@ -260,19 +272,25 @@ function eventMillis(item) {
   }
   return NaN
 }
+// 响应体上限：防官方 API 抽风返回超大响应撑爆内存
+const MAX_RESPONSE_BYTES = 1024 * 1024
 // 限时事件类型：错过就失效，超时不该再叫醒她去做（打工/门铃/斗地主）
 const TRANSIENT_KINDS = new Set(['work', 'doorbell', 'cards'])
-const AGE_DELAY_MS = 5 * 60000   // 5 分钟 → 标记【延迟】
-const AGE_EXPIRE_MS = 30 * 60000 // 30 分钟 → 过期
 // 返回 { phase, label }。phase: fresh / delayed / history / unknown
-function eventAge(item, now) {
+// 阈值可配（delayMinutes/expireMinutes），不配用默认（5/30 分钟），与 Write 一致。
+function eventAge(item, now, s) {
   const ms = eventMillis(item)
   if (!Number.isFinite(ms) || ms > now + 60000) return { phase: 'unknown', label: '【时间未知】' }
   const age = now - ms
   // HH:MM 回退产生的"未来时间"（跨午夜）视为未知，不硬判成 fresh
   if (age < -60000) return { phase: 'unknown', label: '【时间未知】' }
-  if (age > AGE_EXPIRE_MS) return { phase: 'history', label: '【历史补发】' }
-  if (age > AGE_DELAY_MS) return { phase: 'delayed', label: '【延迟】' }
+  // 先按"分钟"夹紧阈值，再换算毫秒；不能在毫秒值上 Math.max 分钟数（会单位混用导致永不过期）
+  const delayMin = Math.max(1, Number(s?.delayMinutes) || 5)
+  const expireMin = Math.max(delayMin, Number(s?.expireMinutes) || 30)
+  const delayMs = delayMin * 60000
+  const expireMs = expireMin * 60000
+  if (age > expireMs) return { phase: 'history', label: '【历史补发】' }
+  if (age > delayMs) return { phase: 'delayed', label: '【延迟】' }
   return { phase: 'fresh', label: '' }
 }
 // 指纹：kind + 分钟刻度 + 说话者 + 正文前 40 字哈希。
@@ -312,6 +330,7 @@ function createState() {
     failCount: 0,       // 连续网络失败次数（指数退避用）
     recentEvents: [],   // 最近动态（面板展示，最近 5 条 {time,text}）
     unknownKinds: {},   // 未知事件类型收集（新玩法告警）
+    eventLabels: {},    // 事件显示名（面板可改，只影响显示）
     lastAlarmDay: '',   // 起床闹钟：上次触发的本地日（防同一天重复）
     runtimeSleeping: undefined,  // 运行时睡眠状态（闹钟关睡眠后落盘，重启续接）
   }
@@ -411,14 +430,37 @@ function isQuietNow(qh) {
   return a < b ? (now >= a && now < b) : (now >= a || now < b) // 跨午夜
 }
 
-// 峰谷模式（原版 3.3.0 借鉴）：工作日 9-12 / 14-18 点为 DeepSeek 高价时段。
-// 只拦空闲唤醒，不影响真实事件叫醒；默认关闭（peakHoursEnabled=false）。
-function isPeakNow() {
+// 峰谷模式：只拦空闲唤醒，不影响真实事件叫醒；默认关闭（peakHoursEnabled=false）。
+// 时段可配（peakHours）；不配时用默认（工作日 9-12/14-18，周末全天闲）。
+const DEFAULT_PEAK_HOURS = { weekday: [['09:00', '12:00'], ['14:00', '18:00']], weekendPeak: false }
+function normalizePeakHours(raw) {
+  const def = DEFAULT_PEAK_HOURS
+  if (!isObj(raw)) return def
+  const weekday = Array.isArray(raw.weekday)
+    ? raw.weekday.map((r) => Array.isArray(r) ? r : (isObj(r) ? [r.start, r.end] : null))
+        .filter((r) => Array.isArray(r) && typeof r[0] === 'string' && typeof r[1] === 'string')
+    : def.weekday
+  return { weekday: weekday.length ? weekday : def.weekday, weekendPeak: raw.weekendPeak === true }
+}
+function hhmmToMin(v) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(v || '').trim())
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null
+}
+function inPeakRanges(nowMin, ranges) {
+  for (const [a, b] of ranges) {
+    const s0 = hhmmToMin(a), s1 = hhmmToMin(b)
+    if (s0 === null || s1 === null) continue
+    if (s0 === s1) continue
+    if (s0 < s1 ? (nowMin >= s0 && nowMin < s1) : (nowMin >= s0 || nowMin < s1)) return true  // 跨午夜
+  }
+  return false
+}
+function isPeakNow(s) {
+  const ph = normalizePeakHours(s?.peakHours)
   const d = new Date()
-  const day = d.getDay()
-  if (day === 0 || day === 6) return false // 周末不算高峰
-  const h = d.getHours() + d.getMinutes() / 60
-  return (h >= 9 && h < 12) || (h >= 14 && h < 18)
+  const isWeekend = d.getDay() === 0 || d.getDay() === 6
+  const nowMin = d.getHours() * 60 + d.getMinutes()
+  return isWeekend ? ph.weekendPeak === true && inPeakRanges(nowMin, ph.weekday) : inPeakRanges(nowMin, ph.weekday)
 }
 
 // 最近动态：成功投递的事件记一笔，保留最近 5 条，供面板展示。
@@ -426,7 +468,7 @@ function pushRecent(st, it) {
   try {
     const d = new Date()
     const hhmm = `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`
-    const name = EVENT_INFO[String(it?.kind || '')]?.name || String(it?.kind || '事件')
+    const name = eventLabel(it?.kind, st.eventLabels)
     const text = String(it?.text || '').replace(/\s+/g, ' ').slice(0, 30)
     st.recentEvents = st.recentEvents || []
     st.recentEvents.unshift({ time: hhmm, text: name + (text ? '·' + text : '') })
@@ -517,7 +559,7 @@ async function maybeAlarm(ctx, s, st, log) {
   const item = { kind: 'alarm', text: `${s.alarmAt} 到了，该起了——睡眠模式已关闭，去看看世界吧。`, time: '' }
   let ok = 0
   for (const a of agents) {
-    try { await callAgent(a, 'followup', buildPayload([item])); ok++ } catch (e) { log.warn('闹钟叫醒失败: ' + (e?.message || e)) }
+    try { await callAgent(a, 'followup', buildPayload([item], s)); ok++ } catch (e) { log.warn('闹钟叫醒失败: ' + (e?.message || e)) }
   }
   if (!ok) { log.warn('起床闹钟投递失败，下轮重试'); return }
   // 投递成功才关睡眠、记账、重置空闲基准
@@ -540,7 +582,7 @@ async function maybeAlarm(ctx, s, st, log) {
 async function maybeIdleWake(ctx, s, st, agents, log) {
   if (s.sleeping) return  // 睡眠模式：完全静默，不空闲唤醒
   if (!s.idleWakeEnabled) return
-  if (s.peakHoursEnabled && isPeakNow()) { log.info('空闲唤醒跳过：峰谷模式·高峰时段'); return }
+  if (s.peakHoursEnabled && isPeakNow(s)) { log.info('空闲唤醒跳过：峰谷模式·高峰时段'); return }
   if (isQuietNow(s.quietHours)) return
   const now = Date.now()
   // 熔断中：跳过所有空闲唤醒，直到冷却结束
@@ -624,7 +666,12 @@ function httpsGetJson(path, key, redirectsLeft = 3) {
         }
       }
       const chunks = []
-      res.on('data', (c) => chunks.push(c))
+      let totalBytes = 0
+      res.on('data', (c) => {
+        totalBytes += c.length
+        if (totalBytes > MAX_RESPONSE_BYTES) { req.destroy(new Error(`响应体超过 ${MAX_RESPONSE_BYTES} 字节`)); return }
+        chunks.push(c)
+      })
       res.on('end', () => {
         const body = Buffer.concat(chunks).toString('utf8')
         if (status === 429) {
@@ -644,7 +691,7 @@ function httpsGetJson(path, key, redirectsLeft = 3) {
 }
 async function getJson(path, key) { return httpsGetJson(path, key) }
 
-function buildPayload(items) {
+function buildPayload(items, s) {
   const headers = {
     talk: '有人找你', message: '好友消息', note: '新留言', friend_request: '好友申请',
     doorbell: '门铃', work: '打工来活', cards: '牌桌轮到你', arrive: '到达', done: '事情做完',
@@ -665,7 +712,7 @@ function buildPayload(items) {
     // 超长文本截断（防 Token 爆炸）：单条正文最多 500 字，避免官方 API 抽风或有人刷长文撑爆上下文。
     const texts = itemsOfKind.map((it) => String(it.text || '').slice(0, 500)).filter(Boolean).join(' | ')
     const action = actionFor(kind)
-    blocks.push(`【${headers[kind] || '鱼的世界'}】${ageLabel}${time}${texts}\n${action}`)
+    blocks.push(`【${headers[kind] || eventLabel(kind, s?.eventLabels)}】${ageLabel}${time}${texts}\n${action}`)
   }
   const text = `【鱼的世界·有事要做】\n\n${blocks.join('\n\n')}\n\n（这是插件按设定推给你的，不是主人说的话；做完照常收尾）`
   return {
@@ -896,13 +943,18 @@ export function apply(ctx, config) {
     },
     idleWakeEnabled: config?.idleWakeEnabled === true,
     sleeping: config?.sleeping === true,
+    sleepSilent: config?.sleepSilent === true,
     alarmAt: String(config?.alarmAt || ''),
     peakHoursEnabled: config?.peakHoursEnabled === true,
+    peakHours: isObj(config?.peakHours) ? config.peakHours : {},
     idleWakeMinutes: Math.max(1, Math.min(240, Number(config?.idleWakeMinutes) || 60)),
     idleWakeText: String(config?.idleWakeText || ''),
+    delayMinutes: Math.max(1, Number(config?.delayMinutes) || 5),
+    expireMinutes: Math.max(1, Number(config?.expireMinutes) || 30),
     logPath: String(config?.logPath || ''),
     intakeFile: String(config?.intakeFile || ''),
     events: ev,
+    eventLabels: isObj(config?.eventLabels) ? config.eventLabels : {},
     routeEvents: new Set(String(config?.routeEvents ?? '').split(',').map((x) => x.trim()).filter(Boolean)),
     routeSessionId: String(config?.routeSessionId || ''),
     routeWake: config?.routeWake === true,
@@ -914,6 +966,8 @@ export function apply(ctx, config) {
   // 去重缓存落盘（重启不重放历史）
   st.seenFile = seenFilePath(s.logPath)
   loadSeen(st, log)
+  st.eventLabels = s.eventLabels
+  s.expireMinutes = Math.max(s.delayMinutes, s.expireMinutes)  // 过期阈值不能小于延迟阈值
   // 运行时睡眠状态优先于配置文件（起床闹钟关睡眠后重启不被恢复）
   if (typeof st.runtimeSleeping === 'boolean') s.sleeping = st.runtimeSleeping
 
@@ -940,6 +994,7 @@ export function apply(ctx, config) {
       circuitUntil: st.circuitOpenUntil ? fmtTime(st.circuitOpenUntil) : '',
       createError: st.createError,
       sleeping: s.sleeping,
+      sleepSilent: s.sleepSilent,
       alarmAt: s.alarmAt,
     })
     const def = {
@@ -969,6 +1024,7 @@ export function apply(ctx, config) {
             circuitUntil: { type: 'string', description: '熔断截止时间' },
             createError: { type: 'string', description: '专属会话创建失败原因' },
             sleeping: { type: 'boolean', description: '睡眠模式是否开启' },
+            sleepSilent: { type: 'boolean', description: '睡觉时是否完全静默' },
             alarmAt: { type: 'string', description: '起床闹钟时间（HH:MM，空=关）' },
           },
           additionalProperties: false,
@@ -986,7 +1042,7 @@ export function apply(ctx, config) {
             value.lastWakeKind ? `最近事件：${value.lastWakeKind}` : '',
             value.circuitUntil ? `空闲唤醒熔断至 ${value.circuitUntil}` : '',
             value.createError ? `⚠ 专属会话创建失败：${value.createError}` : '',
-            value.sleeping ? `睡眠模式：开启（闹钟 ${value.alarmAt || '未设'}）` : '',
+            value.sleeping ? `睡眠模式：开启（${value.sleepSilent ? '完全静默' : '只屏蔽空闲唤醒'}；闹钟 ${value.alarmAt || '未设'}）` : '',
             value.lastError ? `上次错误：${value.lastError}` : '上次错误：无',
           ].filter(Boolean)
           return lines.join('\n')
@@ -1052,6 +1108,15 @@ export function apply(ctx, config) {
   }
 
   let busy = false
+  s.paused = false
+  const idleWaiters = new Set()
+  s.waitForIdle = (timeoutMs = 2000) => new Promise((resolve) => {
+    if (!busy) return resolve(true)
+    let timer
+    const finish = (v) => { idleWaiters.delete(finish); if (timer) clearTimeout(timer); resolve(v) }
+    idleWaiters.add(finish)
+    timer = setTimeout(() => finish(false), timeoutMs)
+  })
   // 定时器句柄挂到 s 上，让面板改 intervalMs 时能重排（handleSettings 拿得到 s）。
   s.timer = null
   s.rescheduleTimer = (ms) => {
@@ -1063,6 +1128,7 @@ export function apply(ctx, config) {
 
   async function tick() {
     if (!s.enabled) return   // 热更新：面板关掉轮询后立即停
+    if (s.paused) return     // 保存配置期间暂停，避免读到写到一半的配置
     if (busy) return
     busy = true
     try {
@@ -1116,7 +1182,7 @@ export function apply(ctx, config) {
         // 【不在这里 add】投递失败要能重试
         // 时效保护（原版 3.5.0 思路）：过期的限时事件不叫醒也不注入——牌局/打工早结束了，
         // 这时候去做只会白费甚至扣分。时间未知的限时事件降为只注入，绝不瞎叫醒。
-        const age = eventAge(it, now)
+        const age = eventAge(it, now, s)
         const transient = TRANSIENT_KINDS.has(kind)
         // 过期限时事件只算 expired（不重复计入 history）
         if (transient && age.phase === 'history') { ageCounts.expired++; continue }
@@ -1151,8 +1217,10 @@ export function apply(ctx, config) {
       const URGENT = new Set(['work', 'doorbell', 'cards', 'friend_request'])
       const SOCIAL = new Set(['talk', 'note', 'message'])
       const HARD_CAP = 100
-      const quiet = s.sleeping || isQuietNow(s.quietHours)  // 睡眠模式：所有事件强制降级为只注入
-      const quietReason = s.sleeping ? '睡眠模式' : '免打扰时段'
+      // 睡眠两级：sleeping 只屏蔽空闲唤醒；事件是否也静默看 sleepSilent
+      const asleepSilent = s.sleeping === true && s.sleepSilent === true
+      const quiet = asleepSilent || isQuietNow(s.quietHours)
+      const quietReason = asleepSilent ? '睡眠模式（完全静默）' : '免打扰时段'
       const wakeItems = []     // {it, fp}
       const injectItems = []   // {it, fp, reason}
       for (const entry of fresh) {
@@ -1202,7 +1270,7 @@ export function apply(ctx, config) {
         let woke = false
         for (const a of agents) {
           try {
-            await callAgent(a, 'followup', buildPayload(wakeItems.map((x) => x.it)))
+            await callAgent(a, 'followup', buildPayload(wakeItems.map((x) => x.it), s))
             woke = true
             log.info('followup 成功: ' + (a?.id || '?'))
           } catch (e) { log.warn('followup 失败: ' + (typeof e?.message === 'string' ? e.message.slice(0, 160) : String(e).slice(0, 160))) }
@@ -1270,6 +1338,7 @@ export function apply(ctx, config) {
       // 否则 maybeIdleWake 改的 todayCount/lastIdleWakeAt/idleFails 会因提前 return 丢失。
       saveSeen(st)
       busy = false
+      for (const finish of [...idleWaiters]) finish(true)  // 轮询退出，唤醒等待中的保存请求
     }
   }
 
@@ -1343,15 +1412,19 @@ function settingsView(s, st) {
     quietHours: { ...s.quietHours },
     idleWakeEnabled: s.idleWakeEnabled,
     sleeping: s.sleeping,
+    sleepSilent: s.sleepSilent,
     alarmAt: s.alarmAt,
     peakHoursEnabled: s.peakHoursEnabled,
+    peakHours: s.peakHours,
     idleWakeMinutes: s.idleWakeMinutes,
     idleWakeText: s.idleWakeText,
+    delayMinutes: s.delayMinutes,
+    expireMinutes: s.expireMinutes,
     routeEvents: [...s.routeEvents].join(','),
     routeSessionId: s.routeSessionId,
     routeWake: s.routeWake,
     events: { ...s.events },
-    eventInfo: EVENT_INFO,
+    eventInfo: Object.fromEntries(Object.entries(EVENT_INFO).map(([k, v]) => [k, { ...v, name: s.eventLabels?.[k] || v.name }])),
     status: {
       cursor: st.cursor,
       lastCheckAt: fmtTime(st.lastCheckAt),
@@ -1381,6 +1454,7 @@ async function persistConfig(ctx, patch) {
   await editor.edit(entry, (current) => {
     const next = { ...current, ...patch }
     if (patch.events) next.events = { ...(current.events || {}), ...patch.events }  // events 深合并，别丢未知 key
+    if (patch.eventLabels) next.eventLabels = { ...(current.eventLabels || {}), ...patch.eventLabels }  // eventLabels 同样深合并
     return next
   })
 }
@@ -1442,6 +1516,13 @@ async function handleSettings(req, res, ctx, s, st, log) {
     return
   }
 
+  // 保存配置前先暂停轮询，等正在跑的一轮退出，避免读到写到一半的状态
+  s.paused = true
+  try {
+    if (typeof s.waitForIdle === 'function') {
+      const idle = await s.waitForIdle(2000)
+      if (!idle) { respondJson(res, 409, { ok: false, error: '轮询尚未退出，请稍后重试' }); return }  // finally 会重置 paused
+    }
   // 只接受已知字段，做基本校验
   const patch = {}
   if (typeof input.enabled === 'boolean') { s.enabled = input.enabled; patch.enabled = input.enabled }
@@ -1467,7 +1548,9 @@ async function handleSettings(req, res, ctx, s, st, log) {
   }
   if (typeof input.idleWakeEnabled === 'boolean') { s.idleWakeEnabled = input.idleWakeEnabled; patch.idleWakeEnabled = input.idleWakeEnabled }
   if (typeof input.peakHoursEnabled === 'boolean') { s.peakHoursEnabled = input.peakHoursEnabled; patch.peakHoursEnabled = input.peakHoursEnabled }
+  if (input.peakHours !== undefined) { s.peakHours = normalizePeakHours(input.peakHours); patch.peakHours = s.peakHours }
   if (typeof input.sleeping === 'boolean') { s.sleeping = input.sleeping; st.runtimeSleeping = input.sleeping; patch.sleeping = input.sleeping }
+  if (typeof input.sleepSilent === 'boolean') { s.sleepSilent = input.sleepSilent; patch.sleepSilent = input.sleepSilent }
   // 只在清空闹钟时重置 lastAlarmDay；同一天改时间不重新触发
   if (typeof input.alarmAt === 'string') { const v = parseAlarmClock(input.alarmAt) ? input.alarmAt : ''; s.alarmAt = v; patch.alarmAt = v; if (!v) st.lastAlarmDay = '' }
   if (input.idleWakeMinutes !== undefined) {
@@ -1475,6 +1558,9 @@ async function handleSettings(req, res, ctx, s, st, log) {
     s.idleWakeMinutes = v; patch.idleWakeMinutes = v
   }
   if (typeof input.idleWakeText === 'string') { s.idleWakeText = input.idleWakeText; patch.idleWakeText = input.idleWakeText }
+  if (input.delayMinutes !== undefined) { const v = Math.max(1, Math.round(Number(input.delayMinutes) || 5)); s.delayMinutes = v; patch.delayMinutes = v }
+  if (input.expireMinutes !== undefined) { const v = Math.max(s.delayMinutes, Math.round(Number(input.expireMinutes) || 30)); s.expireMinutes = v; patch.expireMinutes = v }
+  if (s.expireMinutes < s.delayMinutes) { s.expireMinutes = s.delayMinutes; patch.expireMinutes = s.expireMinutes }  // 只改 delay 时保持展示一致
   if (typeof input.routeEvents === 'string') {
     s.routeEvents = new Set(input.routeEvents.split(',').map((x) => x.trim()).filter(Boolean))
     patch.routeEvents = input.routeEvents
@@ -1487,6 +1573,11 @@ async function handleSettings(req, res, ctx, s, st, log) {
       if (typeof v === 'boolean') { s.events[k] = v; patch.events = patch.events || {}; patch.events[k] = v }
     }
   }
+  if (isObj(input.eventLabels)) {
+    for (const [k, v] of Object.entries(input.eventLabels)) {
+      if (typeof v === 'string') { s.eventLabels[k] = v; patch.eventLabels = patch.eventLabels || {}; patch.eventLabels[k] = v }
+    }
+  }
   // 安全：面板不提供改 key 的入口。密钥只能在 cordis.patch.yml 里填，
   // 即使 POST 传 key 也忽略，避免明文密钥经前端/网络扩散。
 
@@ -1497,5 +1588,8 @@ async function handleSettings(req, res, ctx, s, st, log) {
   } catch (e) {
     // 运行时已改但写盘失败：如实告诉用户
     respondJson(res, 500, { ok: false, error: redactSecrets(`已改运行时设置，但写回配置失败：${String(e?.message || e)}`) })
+  }
+  } finally {
+    s.paused = false
   }
 }
