@@ -5,7 +5,7 @@
       name: '@local/fishworld-buddy'
       config:
         # 必填：鱼的世界观看密钥（fwr_ 开头，只读）。别填 fw_ 那把 MCP 密钥。
-        key: fwr_Cf7HRYyWyXjgHEDs7C75eWFBPSXqbdKT
+        key: 在此填写你的fwr_观看密钥
         # 轮询间隔毫秒（最小 15000）
         intervalMs: 30000
         # 每天最多叫醒几次
