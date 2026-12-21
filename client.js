@@ -239,8 +239,10 @@ window.__ModuleLoader__.load({
           try { if (typeof confirm === 'function' && !confirm('你有未保存的修改，确定要丢弃并重新读取吗？')) return } catch {}
         }
         try {
-          const r = await fetch(ENDPOINT, { headers: { accept: 'application/json' } })
-          const j = await r.json()
+          const r = await fetch(ENDPOINT, { headers: { accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' })
+          let j
+      try { j = await r.json() }
+      catch { throw new Error('Host 没有返回有效 JSON（HTTP ' + r.status + '）；请确认插件 Host 已加载') }
           setView(j); setDraft(JSON.parse(JSON.stringify(j)))
         } catch (e) { setMsg({ level: 'err', text: '读取失败：' + e.message }) }
       }, [view, draft])
@@ -262,8 +264,10 @@ window.__ModuleLoader__.load({
             routeEvents: draft.routeEvents, routeSessionId: draft.routeSessionId, routeWake: draft.routeWake,
             events: draft.events,
           }
-          const r = await fetch(ENDPOINT, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
-          const j = await r.json()
+          const r = await fetch(ENDPOINT, { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
+          let j
+      try { j = await r.json() }
+      catch { throw new Error('Host 没有返回有效 JSON（HTTP ' + r.status + '）；请确认插件 Host 已加载') }
           if (!j.ok) throw new Error(j.error || '保存失败')
           setMsg({ level: 'ok', text: '✅ 已保存并生效' })
           setView(j); setDraft(JSON.parse(JSON.stringify(j)))
@@ -274,8 +278,10 @@ window.__ModuleLoader__.load({
       const testWake = async () => {
         setBusy(true); setMsg(null)
         try {
-          const r = await fetch(ENDPOINT, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'test' }) })
-          const j = await r.json()
+          const r = await fetch(ENDPOINT, { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'test' }) })
+          let j
+      try { j = await r.json() }
+      catch { throw new Error('Host 没有返回有效 JSON（HTTP ' + r.status + '）；请确认插件 Host 已加载') }
           if (!j.ok) throw new Error(j.error || '测试失败')
           setMsg({ level: 'ok', text: '✅ 测试唤醒已发出，请看世界时间线' })
         } catch (e) { setMsg({ level: 'err', text: '测试失败：' + e.message }) }
@@ -285,8 +291,10 @@ window.__ModuleLoader__.load({
       const checkUpdate = async () => {
         setBusy(true); setMsg(null)
         try {
-          const r = await fetch(ENDPOINT, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'checkUpdate' }) })
-          const j = await r.json()
+          const r = await fetch(ENDPOINT, { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'checkUpdate' }) })
+          let j
+      try { j = await r.json() }
+      catch { throw new Error('Host 没有返回有效 JSON（HTTP ' + r.status + '）；请确认插件 Host 已加载') }
           if (!j.ok) throw new Error(j.error || '检查失败')
           const u = j.update || {}
           if (u.hasUpdate) setUpdateInfo(u)  // 有新版本才弹窗
