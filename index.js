@@ -26,7 +26,7 @@ import os from 'node:os'
 import Schema from '@deepseek-ai/schemastery'
 
 const NAME = 'fishworld-buddy'
-const PLUGIN_VERSION = '2.2.5'
+const PLUGIN_VERSION = '2.2.6'
 const API_HOST = 'api.yuyuworld.com'
 const STATUS_TOOL = 'fishworld_buddy_status'
 const TEST_TOOL = 'fishworld_buddy_test'
