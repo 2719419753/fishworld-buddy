@@ -86,7 +86,7 @@ window.__ModuleLoader__.load({
       }, h('span', { className: 'fwb-knob', style: { left: on ? 22 : 3 } }))
     }
 
-    const CLIENT_VERSION = '2.2.5'
+    const CLIENT_VERSION = '2.2.6'
     const shortId = (id) => id ? (id.length > 20 ? id.slice(0, 8) + '…' + id.slice(-6) : id) : '—'
 
     // 会话别名（localStorage）
