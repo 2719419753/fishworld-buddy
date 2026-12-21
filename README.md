@@ -8,7 +8,7 @@
 
 一个 [DeepSeek Harness](https://github.com/deepseek-ai) 插件：监听鱼世界的实时事件，叫醒你的专属 Agent，并给出每类事件的明确行动指令——它会用 `world_*` 工具真的去回话、开门、处理打工、打牌。
 
-[![version](https://img.shields.io/badge/version-2.2.5-blue.svg)](package.json)
+[![version](https://img.shields.io/badge/version-2.2.6-blue.svg)](package.json)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![platform](https://img.shields.io/badge/platform-DeepSeek%20Harness-orange.svg)](https://github.com/deepseek-ai)
 [![node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
@@ -137,11 +137,16 @@ dsh plugin add github:2719419753/fishworld-buddy
 <details>
 <summary>📜 Changelog（点击展开）</summary>
 
+### v2.2.6（对照原版 3.5.3 跟进 9 项）
+- 面板：4 处 fetch 补 `credentials`/`cache: no-store`；`r.json()` 失败给可读报错（附 HTTP 状态）。
+- 安全：respondJson 加 `nosniff` + 已结束/已销毁保护；同源校验的 content-type 改为精确匹配（去 charset 干扰）。
+- 健壮性：logger 兼容 `ctx.logger` 函数形态；saveSeen 用 randomUUID 命名 tmp + finally 清理残留；resolvePersistDir 加 `DSH_PROFILE_DIR` 层级。
+- 状态工具：加 `alarmArmed`（睡眠中且设了闹钟时间=待命），显示行标注「·已待命」。
+
 ### v2.2.5
 - enabled=false 不再提前 return（面板启用后立刻开始轮询）；跨站 POST 加同源校验（Origin/Host/sec-fetch/content-type）。
 - 额度语义：社交与空闲共享总额度，0=社交只注入、空闲照常；alarmAt 只在清空时重置；recordFact/logger 建目录；413 顺序、isObj 排数组、events 深合并、input 校验。
 - **未升版补丁**：sleepSilent 两级、peakHours 可配、delay/expire 可配（修单位混用）、响应体 1MB 上限、保存前等轮询退出、eventLabels。
-  - 对照原版 3.5.3 再跟进 9 项：面板 fetch 补 credentials/cache、JSON 解析失败可读报错；respondJson 加 nosniff + 已结束保护；content-type 精确匹配；状态工具加 alarmArmed；logger 兼容函数形态；saveSeen 用 randomUUID 命名 tmp + finally 清理残留；resolvePersistDir 加 DSH_PROFILE_DIR 层级。
 
 ### v2.2.4
 - 版本检查弹窗：只读检查 GitHub 版本，有新版本才弹窗给仓库/下载链接，不自动更新。
