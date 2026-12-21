@@ -20,7 +20,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import https from 'node:https'
-import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, renameSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, renameSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import Schema from '@deepseek-ai/schemastery'
@@ -189,7 +189,11 @@ function redactSecrets(text) {
 }
 
 function logger(ctx, filePath) {
-  const l = ctx.logger
+  let l
+  try {
+    if (typeof ctx?.logger === 'function') l = ctx.logger(NAME)
+    else if (ctx?.logger && typeof ctx.logger === 'object') l = ctx.logger
+  } catch {}
   let ensured = false
   const stamp = () => { const d = new Date(); const p = (n) => String(n).padStart(2, '0'); return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}` }
   const line = (level, a) => {
@@ -345,6 +349,10 @@ function resolvePersistDir(configuredPath) {
     const cut = full.lastIndexOf('/')
     if (cut > 0) return full.slice(0, cut)
   }
+  try {
+    const profileDir = typeof process.env.DSH_PROFILE_DIR === 'string' ? process.env.DSH_PROFILE_DIR.trim() : ''
+    if (profileDir) return path.join(profileDir.replace(/\\/g, '/'), NAME)
+  } catch {}
   try { if (process.cwd()) return path.join(process.cwd(), '.fishworld-buddy') } catch {}
   return path.join(os.homedir(), '.dsh', 'fishworld-buddy')
 }
@@ -389,6 +397,7 @@ function loadSeen(st, log) {
 }
 function saveSeen(st) {
   if (!st.seenFile) return
+  let tmp = ''
   try {
     const dir = path.dirname(st.seenFile)
     if (dir) mkdirSync(dir, { recursive: true })
@@ -409,10 +418,13 @@ function saveSeen(st) {
       recentEvents: Array.isArray(st.recentEvents) ? st.recentEvents.slice(0, 5) : [],
       pollStats: st.pollStats || null,
     })
-    const tmp = st.seenFile + '.' + process.pid + '.tmp'
+    tmp = st.seenFile + '.' + process.pid + '.' + randomUUID() + '.tmp'
     writeFileSync(tmp, payload, 'utf8')
     renameSync(tmp, st.seenFile)
-  } catch {}
+    tmp = ''
+  } catch {} finally {
+    try { if (tmp && existsSync(tmp)) unlinkSync(tmp) } catch {}
+  }
 }
 
 // ── 免打扰时段 ────────────────────────────────────────────────────────────
@@ -996,6 +1008,7 @@ export function apply(ctx, config) {
       sleeping: s.sleeping,
       sleepSilent: s.sleepSilent,
       alarmAt: s.alarmAt,
+      alarmArmed: s.alarmAt !== '' && s.sleeping === true,
     })
     const def = {
       name: STATUS_TOOL,
@@ -1026,6 +1039,7 @@ export function apply(ctx, config) {
             sleeping: { type: 'boolean', description: '睡眠模式是否开启' },
             sleepSilent: { type: 'boolean', description: '睡觉时是否完全静默' },
             alarmAt: { type: 'string', description: '起床闹钟时间（HH:MM，空=关）' },
+            alarmArmed: { type: 'boolean', description: '闹钟是否已待命（睡眠中且有闹钟时间）' },
           },
           additionalProperties: false,
         },
@@ -1042,7 +1056,7 @@ export function apply(ctx, config) {
             value.lastWakeKind ? `最近事件：${value.lastWakeKind}` : '',
             value.circuitUntil ? `空闲唤醒熔断至 ${value.circuitUntil}` : '',
             value.createError ? `⚠ 专属会话创建失败：${value.createError}` : '',
-            value.sleeping ? `睡眠模式：开启（${value.sleepSilent ? '完全静默' : '只屏蔽空闲唤醒'}；闹钟 ${value.alarmAt || '未设'}）` : '',
+            value.sleeping ? `睡眠模式：开启（${value.sleepSilent ? '完全静默' : '只屏蔽空闲唤醒'}；闹钟 ${value.alarmAt || '未设'}${value.alarmArmed ? '·已待命' : ''}）` : '',
             value.lastError ? `上次错误：${value.lastError}` : '上次错误：无',
           ].filter(Boolean)
           return lines.join('\n')
@@ -1351,11 +1365,13 @@ export function apply(ctx, config) {
 /* ────────────────────────── 设置面板（Host） ────────────────────────── */
 
 function respondJson(res, status, value) {
+  if (res.writableEnded || res.destroyed) return  // 已结束/已销毁就不要再写，避免抛错
   const payload = JSON.stringify(value)
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(payload),
     'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
   })
   res.end(payload)
 }
@@ -1476,7 +1492,7 @@ async function handleSettings(req, res, ctx, s, st, log) {
   const remote = String(req.socket?.remoteAddress || '')
   const originHost = (() => { try { return origin ? new URL(origin).host : '' } catch { return '' } })()
   if (!/^(::1|::ffff:127\.|127\.)/.test(remote)
-    || !ctype.includes('application/json')
+    || ctype.split(';')[0].trim().toLowerCase() !== 'application/json'
     || (origin && originHost !== host)
     || secFetchSite === 'cross-site') {
     respondJson(res, 403, { ok: false, error: '仅允许本机同源 application/json 请求' })
