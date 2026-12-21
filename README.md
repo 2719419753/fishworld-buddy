@@ -141,6 +141,7 @@ dsh plugin add github:2719419753/fishworld-buddy
 - enabled=false 不再提前 return（面板启用后立刻开始轮询）；跨站 POST 加同源校验（Origin/Host/sec-fetch/content-type）。
 - 额度语义：社交与空闲共享总额度，0=社交只注入、空闲照常；alarmAt 只在清空时重置；recordFact/logger 建目录；413 顺序、isObj 排数组、events 深合并、input 校验。
 - **未升版补丁**：sleepSilent 两级、peakHours 可配、delay/expire 可配（修单位混用）、响应体 1MB 上限、保存前等轮询退出、eventLabels。
+  - 对照原版 3.5.3 再跟进 9 项：面板 fetch 补 credentials/cache、JSON 解析失败可读报错；respondJson 加 nosniff + 已结束保护；content-type 精确匹配；状态工具加 alarmArmed；logger 兼容函数形态；saveSeen 用 randomUUID 命名 tmp + finally 清理残留；resolvePersistDir 加 DSH_PROFILE_DIR 层级。
 
 ### v2.2.4
 - 版本检查弹窗：只读检查 GitHub 版本，有新版本才弹窗给仓库/下载链接，不自动更新。
