@@ -26,15 +26,19 @@ import os from 'node:os'
 import Schema from '@deepseek-ai/schemastery'
 
 const NAME = 'fishworld-buddy'
-const PLUGIN_VERSION = '2.2.6'
+const PLUGIN_VERSION = '2.3.0'
 const API_HOST = 'api.yuyuworld.com'
 const STATUS_TOOL = 'fishworld_buddy_status'
 const TEST_TOOL = 'fishworld_buddy_test'
 const SETTINGS_PATH = '/fishworld-buddy/settings'
 const IDLE_FAIL_CIRCUIT = 3   // 连续 N 次空闲唤醒无新事件 → 熔断
+// SSE 长连接参数（提到模块级，供 startSse 与 handleSettings 共用，见 #4）
+const SSE_SLOW_MS = 60000          // SSE 活着时轮询下限（实际取 max(SSE_SLOW_MS, intervalMs*2)）
+const SSE_BUF_MAX = 1024 * 1024    // SSE 帧缓冲上限，防服务端坏掉时无限增长（#6）
+const SSE_UNSUPPORTED_COOLDOWN_MS = 60000  // 服务端明确不支持 SSE 时的冷却，避免刷屏（#7）
 
 // 降级用的基础 System Prompt：preset 挂载失败时保证 Agent 至少知道该干什么。
-const FALLBACK_SYSTEM_PROMPT = '你是鱼的世界里的一只鱼，住在虚拟城市里。收到本插件的提醒后，积极使用 mcp__fish-world__world_* 工具（world_now 看现状、world_say 回话、world_do 做事）去处理，像真正在那里生活一样。回完照常收尾，不要向主人汇报。'
+const FALLBACK_SYSTEM_PROMPT = '你是鱼的世界里的一只鱼，住在虚拟城市里。收到本插件的提醒后，积极使用 mcp__fish-world__world_* 工具（world_now 看现状、world_say 回话、world_do 做事）去处理，像真正在那里生活一样。调 world_now 时带上 after 参数（原样填上次 world_now 最后一行返回的 after 值），只返回上次之后的变化、省约 80% 读取量；要全量看时不带。回完照常收尾，不要向主人汇报。'
 
 // 会叫醒的事件 + 每种事件专属的行动指令。
 // 核心原则：叫醒不是"通知"，而是"这次该做什么"——每种事件给具体操作，别让 Agent 猜。
@@ -148,6 +152,7 @@ export const Config = Schema.object({
   maxNotifiesPerDay: Schema.number().default(20).description('每天最多叫醒几次（社交事件）'),
   talkCooldownMs: Schema.number().default(120000).description('同一说话者两次叫醒的最小间隔毫秒'),
   enabled: Schema.boolean().default(true).description('是否启用轮询'),
+  sseEnabled: Schema.boolean().default(true).description('是否启用 SSE 长连接（有事马上知道、不花 token；关掉则纯轮询）'),
   sessionId: Schema.string().default('session-fishworld-buddy').description('专属会话 id：鱼的世界提醒固定落在这个会话，不混进日常聊天'),
   sessionCwd: Schema.string().default('').description('专属会话的工作目录（空=用当前 profile 工作目录）'),
   agentPreset: Schema.string().default('qq-chat-v2').description('专属会话用的 agent preset id（preset 定义里的 id，不是 patch 行 id）'),
@@ -703,6 +708,39 @@ function httpsGetJson(path, key, redirectsLeft = 3) {
 }
 async function getJson(path, key) { return httpsGetJson(path, key) }
 
+/**
+ * SSE 长连接：用 node:https 直连（与 httpsGetJson 同策略，绕开 fetch/Undici 的代理坑）。
+ * 返回 { req, res, error }：req 可 abort 立刻断线；res 是流，调用方按 \n\n 切帧。
+ * 不在这里切帧/解析——那是 startSse 的职责，这里只负责建连与传输层校验。
+ */
+function httpsSse(path, key) {
+  return new Promise((resolve, reject) => {
+    const req = https.request({
+      host: API_HOST, path, method: 'GET',
+      headers: { authorization: 'Bearer ' + key, accept: 'text/event-stream', 'user-agent': NAME + '/' + PLUGIN_VERSION },
+      // SSE 是长连接，不设 socket 超时（服务端 10–15 分钟自己断）；建连阶段另用 connectTimer 兜底
+    }, (res) => {
+      clearTimeout(connectTimer)  // 连上了：清掉建连超时，之后长连接不再有超时
+      const status = res.statusCode || 0
+      const ct = String(res.headers['content-type'] || '')
+      if (status === 429) { res.resume(); const e = new Error('HTTP 429 触发官方限流'); e.rateLimited = true; return reject(e) }
+      if (status !== 200 || !ct.startsWith('text/event-stream')) {
+        res.resume()
+        const e = new Error(`SSE 不可用 HTTP ${status} / ${ct}`)
+        e.status = status
+        return reject(e)
+      }
+      resolve({ req, res })
+    })
+    // 建连超时：10 秒内没拿到 response 就主动放弃（只兜建连阶段，连上后 clear，不影响长连接）
+    const connectTimer = setTimeout(() => {
+      req.destroy(new Error('SSE 建连超时'))
+    }, 10000)
+    req.on('error', (e) => { clearTimeout(connectTimer); reject(e) })
+    req.end()
+  })
+}
+
 function buildPayload(items, s) {
   const headers = {
     talk: '有人找你', message: '好友消息', note: '新留言', friend_request: '好友申请',
@@ -946,6 +984,7 @@ export function apply(ctx, config) {
     maxNotifiesPerDay: Math.max(0, Number(config?.maxNotifiesPerDay ?? 20) || 0),
     talkCooldownMs: Math.max(0, Number(config?.talkCooldownMs ?? 120000) || 0),
     enabled: config?.enabled !== false,
+    sseEnabled: config?.sseEnabled !== false,
     sessionId: String(config?.sessionId || 'session-fishworld-buddy'),
     sessionCwd: String(config?.sessionCwd || ''),
     agentPreset: String(config?.agentPreset || 'qq-chat-v2'),
@@ -990,6 +1029,8 @@ export function apply(ctx, config) {
       version: PLUGIN_VERSION,
       enabled: s.enabled,
       keyConfigured: s.key !== '',
+      sseEnabled: s.sseEnabled !== false,
+      sseLive: s.sseLive === true,
       sessionId: s.sessionId,
       agentPreset: s.agentPreset,
       sessionCwd: s.sessionCwd,
@@ -1021,6 +1062,8 @@ export function apply(ctx, config) {
             version: { type: 'string', description: '插件版本' },
             enabled: { type: 'boolean', description: '是否启用' },
             keyConfigured: { type: 'boolean', description: '密钥是否配置' },
+            sseEnabled: { type: 'boolean', description: 'SSE 长连接是否启用' },
+            sseLive: { type: 'boolean', description: 'SSE 长连接当前是否连着' },
             sessionId: { type: 'string', description: '专属会话 id' },
             agentPreset: { type: 'string', description: '专属会话 preset' },
             sessionCwd: { type: 'string', description: '专属会话工作目录' },
@@ -1047,6 +1090,7 @@ export function apply(ctx, config) {
           const lines = [
             `鱼的世界伙伴 v${value.version}：${value.enabled ? '已启用' : '已停用'}`,
             `密钥：${value.keyConfigured ? '已配置' : '未配置'}`,
+            `SSE：${value.sseEnabled ? (value.sseLive ? '连着' : '断开重连中') : '已关闭'}`,
             `专属会话：${value.sessionId}（preset=${value.agentPreset || '?'}，cwd=${value.sessionCwd || '默认'}）`,
             `轮询间隔：${value.intervalMs} ms`,
             `基准 cursor：${value.cursor || '(未钉)'}`,
@@ -1139,11 +1183,14 @@ export function apply(ctx, config) {
     if (s.timer.unref) s.timer.unref()
     log.info('轮询定时器已重排为 ' + ms + ' ms')
   }
+  // SSE 活着时的轮询间隔（提到 tick 之前定义，消除 TDZ；tick 的 failCount 恢复分支要用）
+  const sseSlowNow = () => Math.max(SSE_SLOW_MS, (s.intervalMs || 30000) * 2)
 
+  let pendingRerun = false   // SSE 触发时若正忙，记一笔，空了补跑一轮（避免漏事）
   async function tick() {
     if (!s.enabled) return   // 热更新：面板关掉轮询后立即停
     if (s.paused) return     // 保存配置期间暂停，避免读到写到一半的配置
-    if (busy) return
+    if (busy) { pendingRerun = true; return }  // 不丢弃：SSE 来的时候正忙，等这轮完了补跑
     busy = true
     try {
       // 0) 起床闹钟：到点且处于睡眠模式则自动叫醒（不依赖新事件，每轮都查）
@@ -1158,7 +1205,7 @@ export function apply(ctx, config) {
       st.lastError = ''
       st.loggedErrors = {}  // 本轮成功：错误已恢复，允许下次再报（日志去重重置）
       // 指数退避恢复：请求成功即清零失败计数， polls 间隔回到面板设定值
-      if (st.failCount > 0) { st.failCount = 0; s.rescheduleTimer(s.intervalMs) }
+      if (st.failCount > 0) { st.failCount = 0; s.rescheduleTimer(s.sseLive ? sseSlowNow() : s.intervalMs) }  // #15：SSE 活着时别覆盖放慢间隔
       const items = Array.isArray(data.items) ? data.items : []
       // 服务端只返最近 50 条时会给 skipped（没给的条数）。记下来提示用户"有旧事件没拿到"，
       // 这不是插件能补的（只能别断太久），但要让用户看见，别干等。（原版 3.5.0 做法）
@@ -1353,13 +1400,113 @@ export function apply(ctx, config) {
       saveSeen(st)
       busy = false
       for (const finish of [...idleWaiters]) finish(true)  // 轮询退出，唤醒等待中的保存请求
+      if (pendingRerun) {
+        pendingRerun = false
+        void tick()  // SSE 期间被 busy 挡下的触发，这轮空了补跑（事件靠 seen 去重，不会重复投）
+      }
     }
   }
 
   s.rescheduleTimer(s.intervalMs)
   tick() // 首轮立刻跑一次（只钉 cursor，通常无事件）
 
-  ctx.effect(() => () => { if (s.timer) clearInterval(s.timer) })
+  // ── 等她有事：SSE 长连接（2026-12-22 鱼世界接入更新）──────────────────
+  // 官方 /v1/notify 支持 Accept: text/event-stream：连上先推一条，之后有变化推一条，
+  // 没事每 20 秒 : ping，一条连 10–15 分钟就结束（带 retry:）。只看不动、不跑模型、不花 token。
+  // 只把 SSE 当「唤醒信号」：收紧到只有 wake 事件才触发 tick()，由 tick 统一拉 notify、
+  // 去重、分级、投递、推进 cursor（SSE 自己不碰这些，避免双份处理）。重复靠 st.seen 挡住。
+  // 用 node:https（和轮询同策略，绕开 fetch/Undici 的 HTTP_PROXY 坑）。SSE 活着时轮询放慢。
+  let sseReq = null        // 当前 SSE 的 ClientRequest，abort 可立刻断（#3）
+  let sseStop = false
+  let sseAbortedByUser = false  // 区分"用户主动断"和"网络抖动"，主动断不报假警告（#6）
+  let unsupportedUntil = 0 // 服务端明确不支持 SSE 后的冷却（#7）
+  let sseLastWarnAt = 0    // 网络失败日志独立冷却（#1）：tick 会清 loggedErrors，不能依赖 warnOnce
+  const SSE_WARN_COOLDOWN_MS = 60000
+  s.sseAbortSse = () => { sseAbortedByUser = true; try { sseReq?.destroy() } catch {} }  // 供 handleSettings 关 enabled/sseEnabled 时调用（#3/#6）
+  async function startSse() {
+    while (!sseStop) {
+      if (!s.enabled || s.sseEnabled === false) { await sleepMs(5000); continue }
+      if (Date.now() < unsupportedUntil) { await sleepMs(5000); continue }  // 不支持冷却中
+      try {
+        // 用 node:https 直连 + 观看密钥（fwr_），Accept 只写 text/event-stream
+        const { req, res } = await httpsSse('/v1/notify', s.key)
+        sseReq = req
+        s.sseLive = true
+        s.rescheduleTimer(sseSlowNow())  // SSE 活着：轮询放慢
+        log.info('SSE 已连上：有事马上叫醒，轮询放慢到 ' + sseSlowNow() + ' ms')
+        let buf = ''
+        const handleBlock = (block) => {
+          const data = block.split('\n').find((l) => l.startsWith('data: '))
+          if (!data) return
+          try {
+            const out = JSON.parse(data.slice(6))
+            const items = Array.isArray(out.items) ? out.items : []
+            // #2：优先认官方 wake 标记（有 wake 字段时只看 wake=true）；字段整体缺失才退回"有任何事件"
+            const hasWakeField = items.some((x) => x && typeof x.wake === 'boolean')
+            const wake = items.filter((x) => x && x.wake === true)
+            const shouldWake = hasWakeField ? wake.length > 0 : items.length > 0
+            if (shouldWake) {
+              log.info('SSE 收到 ' + items.length + ' 件事（wake=' + wake.length + '），立刻触发一轮')
+              void tick()  // 统一交给 tick 处理（它内部重新拉 notify，靠 seen 去重）
+            }
+          } catch (e) { log.warn('SSE 事件解析失败：' + String(e?.message || e).slice(0, 80)) }
+        }
+        await new Promise((resolve) => {
+          // #5：res 由 httpsSse 校验过，这里再防一层（流意外 null 时直接结束本轮）
+          if (!res) { resolve(); return }
+          res.on('data', (chunk) => {
+            buf += chunk.toString('utf8')
+            // #6：缓冲上限，防服务端推不带 \n\n 的数据时无限增长
+            if (buf.length > SSE_BUF_MAX) { log.warn('SSE 缓冲超过 1MB，丢弃重来'); buf = '' }
+            let i
+            while ((i = buf.indexOf('\n\n')) >= 0) {
+              handleBlock(buf.slice(0, i))
+              buf = buf.slice(i + 2)
+            }
+          })
+          res.on('end', resolve)
+          res.on('error', resolve)
+          req.on('close', resolve)  // 我们 destroy 时也要能结束这个 Promise
+        })
+      } catch (e) {
+        if (!sseStop) {
+          // #6：用户主动关（enabled/sseEnabled）导致的断连不报假警告，重置标记
+          if (sseAbortedByUser) {
+            sseAbortedByUser = false
+          }
+          // #7：429 单独处理（限流，短冷却）；明确不支持 SSE 则长冷却且日志去重；其余网络抖动照常重连
+          else if (e?.rateLimited) {
+            log.warn('SSE 触发 429 限流，30 秒后再试')
+            unsupportedUntil = Date.now() + 30000
+          } else if (e?.status) {
+            warnOnce(st, log, 'sse-unsupported', 'SSE 不可用（HTTP ' + e.status + '），暂时用回轮询')
+            unsupportedUntil = Date.now() + SSE_UNSUPPORTED_COOLDOWN_MS
+          } else {
+            // #1：不用 warnOnce（tick 每轮清 loggedErrors 会让它失效）——自己按时间冷却
+            if (Date.now() - sseLastWarnAt > SSE_WARN_COOLDOWN_MS) {
+              sseLastWarnAt = Date.now()
+              log.warn('SSE 断开：' + String(e?.message || e).slice(0, 100))
+            }
+          }
+        }
+      } finally {
+        s.sseLive = false
+        sseReq = null
+        sseAbortedByUser = false  // #2：resolve 路径也要重置（req.destroy → close → resolve，不走 catch）
+        s.rescheduleTimer(s.intervalMs)  // 断开：恢复快轮询兜底
+      }
+      // 文档要求：断了随机等 1–30 秒再重连
+      if (!sseStop) await sleepMs(1000 + Math.random() * 29000)
+    }
+  }
+  function sleepMs(ms) { return new Promise((ok) => { const t = setTimeout(ok, ms); if (t.unref) t.unref() }) }  // #10 unref
+  void startSse()
+
+  ctx.effect(() => () => {
+    sseStop = true
+    s.sseAbortSse?.()
+    if (s.timer) clearInterval(s.timer)
+  })
 }
 
 /* ────────────────────────── 设置面板（Host） ────────────────────────── */
@@ -1392,6 +1539,7 @@ function httpsGetText(url, timeoutMs = 15000, redirectsLeft = 3) {
       }
       if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)) }
       const chunks = []; res.on('data', (c) => chunks.push(c)); res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+      res.on('error', reject)  // 响应流中途断开（mid-download reset）时不 hang
     })
     req.on('timeout', () => req.destroy(new Error('请求超时')))
     req.on('error', reject)
@@ -1419,6 +1567,8 @@ function settingsView(s, st) {
     updateDownload: DOWNLOAD_URL,
     enabled: s.enabled,
     keyConfigured: s.key !== '',
+    sseEnabled: s.sseEnabled !== false,
+    sseLive: s.sseLive === true,
     sessionId: s.sessionId,
     agentPreset: s.agentPreset,
     sessionCwd: s.sessionCwd,
@@ -1541,13 +1691,24 @@ async function handleSettings(req, res, ctx, s, st, log) {
     }
   // 只接受已知字段，做基本校验
   const patch = {}
-  if (typeof input.enabled === 'boolean') { s.enabled = input.enabled; patch.enabled = input.enabled }
+  if (typeof input.enabled === 'boolean') {
+    s.enabled = input.enabled; patch.enabled = input.enabled
+    // #3：关掉轮询时立刻断 SSE，不再空耗连接（否则最长要等服务端 10–15 分钟自己断）
+    if (!input.enabled) s.sseAbortSse?.()
+  }
+  // #8：SSE 开关（关掉立刻断，开着重连）
+  if (typeof input.sseEnabled === 'boolean') {
+    s.sseEnabled = input.sseEnabled; patch.sseEnabled = input.sseEnabled
+    if (!input.sseEnabled) s.sseAbortSse?.()
+  }
   if (input.intervalMs !== undefined) {
     const v = Math.max(15000, Math.min(3600000, Number(input.intervalMs) || 30000))
     if (v !== s.intervalMs) {
       s.intervalMs = v; patch.intervalMs = v
-      // 热更新：立即重排定时器，否则 setInterval 还是旧频率
-      if (typeof s.rescheduleTimer === 'function') s.rescheduleTimer(v)
+      // #4：SSE 活着时保持放慢间隔，别被新的 intervalMs 覆盖回去
+      if (typeof s.rescheduleTimer === 'function') {
+        s.rescheduleTimer(s.sseLive ? Math.max(SSE_SLOW_MS, v * 2) : v)
+      }
     }
   }
   if (input.maxNotifiesPerDay !== undefined) {
