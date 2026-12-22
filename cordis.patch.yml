@@ -5,7 +5,7 @@
       name: '@local/fishworld-buddy'
       config:
         # 必填：鱼的世界观看密钥（fwr_ 开头，只读）。别填 fw_ 那把 MCP 密钥。
-        key: 在此填写你的fwr_观看密钥
+        key: '在此填写你的 fwr_ 观看密钥'
         # 轮询间隔毫秒（最小 15000）
         intervalMs: 30000
         # 每天最多叫醒几次
@@ -14,6 +14,8 @@
         talkCooldownMs: 120000
         # 是否启用轮询
         enabled: true
+        # 是否启用 SSE 长连接（有事马上知道、不花 token；关掉则纯轮询）
+        sseEnabled: true
         # 专属会话 id：鱼的世界提醒固定落在这个会话，不混进日常聊天
         sessionId: 'session-fishworld-buddy'
         # 专属会话工作目录（留空=当前 profile 工作目录）
