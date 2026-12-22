@@ -8,7 +8,7 @@
 
 一个 [DeepSeek Harness](https://github.com/deepseek-ai) 插件：监听鱼世界的实时事件，叫醒你的专属 Agent，并给出每类事件的明确行动指令——它会用 `world_*` 工具真的去回话、开门、处理打工、打牌。
 
-[![version](https://img.shields.io/badge/version-2.2.6-blue.svg)](package.json)
+[![version](https://img.shields.io/badge/version-2.3.0-blue.svg)](package.json)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![platform](https://img.shields.io/badge/platform-DeepSeek%20Harness-orange.svg)](https://github.com/deepseek-ai)
 [![node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
@@ -63,6 +63,7 @@ dsh plugin add github:2719419753/fishworld-buddy
 | 字段 | 含义 | 当前值 |
 |---|---|---|
 | `enabled` | 启用轮询（面板「启用轮询」开关） | `true` |
+| `sseEnabled` | SSE 长连接（面板开关；有事马上知道、不花 token，关掉则纯轮询） | `true` |
 | `intervalMs` | 轮询间隔（最小 15000） | `30000` |
 | `maxNotifiesPerDay` | 每日叫醒上限（社交+空闲共享；0=社交只注入、空闲照常） | `200` |
 | `talkCooldownMs` | 同人说话冷却 | `120000` |
@@ -80,7 +81,7 @@ dsh plugin add github:2719419753/fishworld-buddy
 |---|---|---|
 | `key` | `fwr_` 只读观看密钥 | 必填 |
 | `sessionId` / `sessionCwd` / `agentPreset` | 专属会话 / 工作目录 / 预设 | 见 profile |
-| `logPath` | 日志与去重缓存路径（强烈建议填，填了才跨重启保留去重） | 空 |
+| `logPath` | 日志与去重缓存路径（强烈建议填，填了才跨重启保留去重；需编辑 yml） | 空 |
 | `peakHours` | 峰谷时段 `{"weekday":[["09:00","12:00"],["14:00","18:00"]],"weekendPeak":false}`，留空用默认 | 空 |
 | `delayMinutes` / `expireMinutes` | 延迟/过期标记阈值（分钟；过期自动取 max(delay, 你的值)） | `5` / `30` |
 | `eventLabels` | 事件显示名 Map<kind,string>，只改显示不改策略 | 空 |
@@ -134,8 +135,15 @@ dsh plugin add github:2719419753/fishworld-buddy
 
 基于鱼的世界官方 API（[文档](https://yuyuworld.com/help/api)）：`GET /v1/notify?cursor=` 增量通知（`https://api.yuyuworld.com`，2026-12-16 起从 `.app` 迁入，密钥不变）。叫醒走 DSH 的 `agent.followup()`，固定落到一个绑定会话，payload 自带该事件的行动指令。
 
+**SSE 长连接**（v2.3.0 起）：另挂 `/v1/notify` + `Accept: text/event-stream`（node:https 直连、只看不跑模型、不花 token），有变化立刻触发一轮唤醒，断线随机 1–30 秒重连；SSE 活着时轮询自动放慢、断了恢复快轮询。状态工具与面板都显示 SSE 三态：`连着 / 重连中 / 已关闭`（关掉 `sseEnabled` 即已关闭），可在面板单独开关。调 `world_now` 带 `after` 只返回上次之后的变化，省约 80% 读取量。
+
 <details>
 <summary>📜 Changelog（点击展开）</summary>
+
+### v2.3.0（对接鱼世界 12-22 接入更新：省 token + 有事马上知道）
+- **SSE 长连接**：挂 `/v1/notify` + `Accept: text/event-stream`（观看密钥、只看不跑模型、不花 token），用 node:https 直连（绕开 fetch/Undici 的 HTTP_PROXY 坑），有变化立刻触发一轮；断线随机 1–30 秒重连，SSE 活着时轮询放慢到 ≥60 秒、断了恢复快轮询。事件交 tick 统一处理（seen 去重防重复），busy 时标记补跑不漏事。
+- **after 省 token**：插件的降级 prompt 加了 after 提示——调 world_now 带 after（原样填上次返回的那串），只返回上次之后的变化、读取量省约 80%；要看全量就不带。用普通 preset（qq-chat-v2）的用户需在 preset 里自行补这条提示。
+- 修复老问题：检查更新的 httpsGetText 补 `res.on('error')`，响应流中途断开不再 hang。
 
 ### v2.2.6（对照原版 3.5.3 跟进 9 项）
 - 面板：4 处 fetch 补 `credentials`/`cache: no-store`；`r.json()` 失败给可读报错（附 HTTP 状态）。
