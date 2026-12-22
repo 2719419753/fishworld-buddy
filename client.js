@@ -86,7 +86,7 @@ window.__ModuleLoader__.load({
       }, h('span', { className: 'fwb-knob', style: { left: on ? 22 : 3 } }))
     }
 
-    const CLIENT_VERSION = '2.2.6'
+    const CLIENT_VERSION = '2.3.0'
     const shortId = (id) => id ? (id.length > 20 ? id.slice(0, 8) + '…' + id.slice(-6) : id) : '—'
 
     // 会话别名（localStorage）
@@ -186,6 +186,14 @@ window.__ModuleLoader__.load({
         // 轮询
         h('div', { className: 'fwb-sec' }, '轮询'),
         h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '启用轮询'), h(Switch, { on: view.enabled, onClick: () => setParam('enabled', !view.enabled) })),
+        h('div', { className: 'fwb-row' },
+          h('span', { className: 'lbl' }, 'SSE 长连接（有事马上知道、不花 token）'),
+          h('span', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+            h('span', { style: { fontSize: 11, color: view.sseEnabled === false ? 'var(--muted)' : (view.sseLive ? 'var(--ok)' : 'var(--warn)') } },
+              view.sseEnabled === false ? '已关闭' : (view.sseLive ? '连着' : '重连中')),
+            h(Switch, { on: view.sseEnabled !== false, onClick: () => setParam('sseEnabled', view.sseEnabled === false) }),
+          ),
+        ),
         h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '轮询间隔（毫秒，最小 15000）'), h('input', { className: 'fwb-in', type: 'number', min: 15000, step: 5000, value: view.intervalMs, onChange: (e) => setParam('intervalMs', e.target.value) })),
         h('div', { className: 'fwb-row' }, h('span', { className: 'lbl' }, '每日叫醒上限（0 = 只记录不叫醒）'), h('input', { className: 'fwb-in', type: 'number', min: 0, max: 200, value: view.maxNotifiesPerDay, onChange: (e) => setParam('maxNotifiesPerDay', e.target.value) })),
         h('p', { className: 'fwb-note' }, '此额度仅限制社交消息；空闲唤醒不受限，如需关闭用下方开关。'),
@@ -258,6 +266,7 @@ window.__ModuleLoader__.load({
         try {
           const payload = {
             enabled: draft.enabled, intervalMs: draft.intervalMs,
+            sseEnabled: draft.sseEnabled,
             maxNotifiesPerDay: draft.maxNotifiesPerDay, talkCooldownMs: draft.talkCooldownMs,
             quietHours: draft.quietHours,
             idleWakeEnabled: draft.idleWakeEnabled, idleWakeMinutes: draft.idleWakeMinutes, peakHoursEnabled: draft.peakHoursEnabled, sleeping: draft.sleeping, sleepSilent: draft.sleepSilent, alarmAt: draft.alarmAt,
