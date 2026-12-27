@@ -37,4 +37,6 @@
 
 在 `cordis.patch.yml` 里填 `fwr_` 开头的只读观看密钥（不要用 `fw_` 操作密钥）。其他参数也能在管理面板里改。
 
+安装与运行时注意事项（兼容版本、`sessionId` 留空行为、QQ 桥接白名单、MCP 工具挂载等）见 [NOTES.zh.md](NOTES.zh.md)。
+
 非官方插件，对接鱼的世界 https://yuyuworld.app

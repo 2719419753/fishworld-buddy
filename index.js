@@ -26,7 +26,7 @@ import os from 'node:os'
 import Schema from '@deepseek-ai/schemastery'
 
 const NAME = 'fishworld-buddy'
-const PLUGIN_VERSION = '2.3.0'
+const PLUGIN_VERSION = '2.3.1'
 const API_HOST = 'api.yuyuworld.com'
 const STATUS_TOOL = 'fishworld_buddy_status'
 const TEST_TOOL = 'fishworld_buddy_test'
@@ -390,6 +390,7 @@ function loadSeen(st, log) {
     if (typeof raw?.circuitOpenUntil === 'number') st.circuitOpenUntil = raw.circuitOpenUntil
     if (typeof raw?.lastAlarmDay === 'string') st.lastAlarmDay = raw.lastAlarmDay
     if (typeof raw?.runtimeSleeping === 'boolean') st.runtimeSleeping = raw.runtimeSleeping
+    if (typeof raw?.activeSessionId === 'string' && raw.activeSessionId) st.activeSessionId = raw.activeSessionId
     // 最近动态：随状态落盘，重启不丢（24小时内才恢复，避免显示昨天的旧动态）
     if (Array.isArray(raw?.recentEvents) && (typeof raw.savedAt !== 'number' || now - raw.savedAt < 24 * 3600e3)) {
       st.recentEvents = raw.recentEvents.slice(0, 5)
@@ -420,6 +421,7 @@ function saveSeen(st) {
       circuitOpenUntil: st.circuitOpenUntil,
       lastAlarmDay: st.lastAlarmDay,
       runtimeSleeping: st.runtimeSleeping,
+      activeSessionId: st.activeSessionId || '',
       recentEvents: Array.isArray(st.recentEvents) ? st.recentEvents.slice(0, 5) : [],
       pollStats: st.pollStats || null,
     })
@@ -802,24 +804,33 @@ async function targetAgents(ctx, s, st, log) {
     if (st) st.createError = 'agents 服务不可用'
     return []
   }
-  const id = s.sessionId
+  const id = s.activeSessionId || s.sessionId || 'session-fishworld-buddy-home'
+  s.activeSessionId = id
   try {
-    // 1) 会话还活着
-    const live = typeof agents.get === 'function' ? agents.get(id) : undefined
-    if (live) return [live]
-    // 2) 从磁盘恢复已有会话
-    if (typeof agents.resume === 'function') {
-      try {
-        const r = await agents.resume({ resumeSessionId: id })
-        if (r && r.agent) { log?.info?.('已恢复专属会话(resume→agent)', id); return [r.agent] }
-        if (r) { log?.info?.('已恢复专属会话(resume直接返回)', id); return [r] }
-      } catch (e) { log?.info?.('resume 失败，将新建', typeof e?.message === 'string' ? e.message.slice(0, 120) : String(e).slice(0, 120)) }
+    if (id) {
+      // 1) 会话还活着
+      const live = typeof agents.get === 'function' ? agents.get(id) : undefined
+      if (live) return [live]
+      // 2) 从磁盘恢复已有会话
+      if (typeof agents.resume === 'function') {
+        try {
+          const r = await agents.resume({ resumeSessionId: id })
+          if (r && r.agent) { log?.info?.('已恢复专属会话(resume→agent)', id); return [r.agent] }
+          if (r) { log?.info?.('已恢复专属会话(resume直接返回)', id); return [r] }
+        } catch (e) { log?.info?.('resume 失败，将新建', typeof e?.message === 'string' ? e.message.slice(0, 120) : String(e).slice(0, 120)) }
+      }
     }
     // 3) 新建固定 id 的会话。
     // 关键：agents.create 创建的是裸会话，preset 内容必须靠 setup 回调里 presets.mount() 挂载，
     // 光在 meta 写 agentPreset 只是个标记、不会真的加载 persona/规则/工具。
     if (typeof agents.create === 'function') {
       const meta = {}
+      // 给新会话一个真实 cwd，避免落到 _no-cwd、脱离工作区导致界面找不到历史
+      try {
+        const wd = typeof ctx.get === 'function' ? ctx.get('workingDirectory') : undefined
+        const cwd = s.sessionCwd || wd?.defaultDirectory || process.cwd()
+        if (cwd) meta.cwd = cwd
+      } catch {}
       if (s.sessionCwd) meta.cwd = s.sessionCwd
       let setup
       let presets
@@ -865,29 +876,51 @@ async function targetAgents(ctx, s, st, log) {
           log?.info?.('agentOptions: ' + sel.provider + '/' + sel.model)
         }
       } catch (e) { log?.warn?.('取 agentOptions 失败: ' + String(e?.message || e).slice(0, 120)) }
+      // 配置留空时用固定稳定的会话 id：首次自动创建并报到，之后重启/重组都恢复同一个会话，
+      // 避免每次生成新 id 导致界面历史加载报 session/not-found
+      const newId = id || 'session-fishworld-buddy-home'
       const created = await agents.create({
-        sessionId: id,
+        sessionId: newId,
         ...(agentOptions ? { agentOptions } : {}),
         ...(Object.keys(meta).length ? { meta } : {}),
         ...(setup ? { setup } : {}),
       })
-      log?.info?.('已新建专属会话（preset=' + (meta.agentPreset || '无') + '，setup=' + (setup ? '有' : '无') + '，model=' + (agentOptions ? '有' : '无') + '）', id)
+      log?.info?.('已新建专属会话（preset=' + (meta.agentPreset || '无') + '，setup=' + (setup ? '有' : '无') + '，model=' + (agentOptions ? '有' : '无') + '）', newId)
       if (!created) {
         if (st) st.createError = 'agents.create 未返回会话（检查默认模型/工作目录/权限）'
         return []
       }
-      // 新建会话后写一条"报到"消息：让它在 GUI 会话列表里可见（否则空会话看不到）。
-      // 用 inject 静默注入，不唤醒 Agent，只是留下一条可辨识的开场事件。
+      // 新建会话后先发一条"报到"消息：让 Agent 真的回一句说明这个会话是做什么用的，
+      // 并等这一轮结束后再返回，由调用方触发后续世界事件动作（先说明、再动作）。
       const createdAgent = created.agent || created
+      // 立即冲刷持久化：否则界面在会话刚创建、JSONL 还没落盘时打开会报 session/not-found
+      const flushSession = async () => {
+        try {
+          const sessions = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined
+          const session = createdAgent.session || created.session
+          if (sessions && typeof sessions.flush === 'function' && session) await sessions.flush(session)
+        } catch (e) { log?.warn?.('新会话持久化冲刷失败: ' + String(e?.message || e).slice(0, 120)) }
+      }
+      await flushSession()
       try {
-        await callAgent(createdAgent, 'inject', {
+        await callAgent(createdAgent, 'followup', {
           id: randomUUID(),
           role: 'user',
-          content: [{ type: 'text', text: '🐋 鱼的世界伙伴已接入这个会话。这里专门接收世界里的事件（有人找你、打工、门铃、动态等），我会在这里过日子。' }],
+          content: [{ type: 'text', text: '🐋 鱼的世界伙伴已接入这个会话。这里专门接收世界里的事件（有人找你、打工、门铃、动态等），之后我会在这里处理这些事。请先简短说明这个会话是做什么用的，不要调用世界工具、也不要发动态。' }],
           source: { kind: 'fish-world' },
         })
-        log.info('已向新会话写入报到消息')
-      } catch (e) { log.warn('报到消息写入失败: ' + String(e?.message || e).slice(0, 100)) }
+        if (typeof createdAgent.whenIdle === 'function') {
+          await Promise.race([
+            createdAgent.whenIdle(),
+            new Promise((resolve) => setTimeout(resolve, 20000)),
+          ])
+        }
+        await flushSession()
+        log.info('已向新会话发出报到消息并等待这一轮结束')
+      } catch (e) { log.warn('报到消息发送失败: ' + String(e?.message || e).slice(0, 100)); await flushSession() }
+      // 落盘后再公开会话 id，避免界面先拿到 id 却读不到历史
+      s.activeSessionId = newId
+      if (st) { st.activeSessionId = newId; saveSeen(st) }
       return [createdAgent]
     }
     if (st) st.createError = '无法创建或恢复专属会话（检查 agents 能力）'
@@ -985,7 +1018,8 @@ export function apply(ctx, config) {
     talkCooldownMs: Math.max(0, Number(config?.talkCooldownMs ?? 120000) || 0),
     enabled: config?.enabled !== false,
     sseEnabled: config?.sseEnabled !== false,
-    sessionId: String(config?.sessionId || 'session-fishworld-buddy'),
+    sessionId: String(config?.sessionId || ''),
+    activeSessionId: '',
     sessionCwd: String(config?.sessionCwd || ''),
     agentPreset: String(config?.agentPreset || 'qq-chat-v2'),
     quietHours: {
@@ -1017,6 +1051,7 @@ export function apply(ctx, config) {
   // 去重缓存落盘（重启不重放历史）
   st.seenFile = seenFilePath(s.logPath)
   loadSeen(st, log)
+  if (!s.activeSessionId && st.activeSessionId) s.activeSessionId = st.activeSessionId
   st.eventLabels = s.eventLabels
   s.expireMinutes = Math.max(s.delayMinutes, s.expireMinutes)  // 过期阈值不能小于延迟阈值
   // 运行时睡眠状态优先于配置文件（起床闹钟关睡眠后重启不被恢复）
@@ -1032,6 +1067,7 @@ export function apply(ctx, config) {
       sseEnabled: s.sseEnabled !== false,
       sseLive: s.sseLive === true,
       sessionId: s.sessionId,
+      activeSessionId: s.activeSessionId,
       agentPreset: s.agentPreset,
       sessionCwd: s.sessionCwd,
       intervalMs: s.intervalMs,
@@ -1064,7 +1100,8 @@ export function apply(ctx, config) {
             keyConfigured: { type: 'boolean', description: '密钥是否配置' },
             sseEnabled: { type: 'boolean', description: 'SSE 长连接是否启用' },
             sseLive: { type: 'boolean', description: 'SSE 长连接当前是否连着' },
-            sessionId: { type: 'string', description: '专属会话 id' },
+            sessionId: { type: 'string', description: '配置里的专属会话 id（空=自动生成）' },
+            activeSessionId: { type: 'string', description: '当前实际使用的专属会话 id（配置留空时由插件自动生成）' },
             agentPreset: { type: 'string', description: '专属会话 preset' },
             sessionCwd: { type: 'string', description: '专属会话工作目录' },
             intervalMs: { type: 'number', description: '轮询间隔' },
@@ -1091,7 +1128,7 @@ export function apply(ctx, config) {
             `鱼的世界伙伴 v${value.version}：${value.enabled ? '已启用' : '已停用'}`,
             `密钥：${value.keyConfigured ? '已配置' : '未配置'}`,
             `SSE：${value.sseEnabled ? (value.sseLive ? '连着' : '断开重连中') : '已关闭'}`,
-            `专属会话：${value.sessionId}（preset=${value.agentPreset || '?'}，cwd=${value.sessionCwd || '默认'}）`,
+            `专属会话：${value.activeSessionId || '(尚未创建)'}（配置 sessionId=${value.sessionId || '(空)'}，preset=${value.agentPreset || '?'}，cwd=${value.sessionCwd || '默认'}）`,
             `轮询间隔：${value.intervalMs} ms`,
             `基准 cursor：${value.cursor || '(未钉)'}`,
             `上次检查：${value.lastCheckAt || '(还没有)'}`,
@@ -1103,7 +1140,7 @@ export function apply(ctx, config) {
             value.sleeping ? `睡眠模式：开启（${value.sleepSilent ? '完全静默' : '只屏蔽空闲唤醒'}；闹钟 ${value.alarmAt || '未设'}${value.alarmArmed ? '·已待命' : ''}）` : '',
             value.lastError ? `上次错误：${value.lastError}` : '上次错误：无',
           ].filter(Boolean)
-          return lines.join('\n')
+          return [{ type: 'text', text: lines.join('\n') }]
         },
       },
       async execute() { return statusValue() },
@@ -1128,7 +1165,7 @@ export function apply(ctx, config) {
           },
           additionalProperties: false,
         },
-        render(_args, value) { return `${value.ok ? '✅' : '❌'} ${value.message}` },
+        render(_args, value) { return [{ type: 'text', text: `${value.ok ? '✅' : '❌'} ${value.message}` }] },
       },
       async execute() { return runTestWake(ctx, s, st, log) },
     }
@@ -1364,7 +1401,7 @@ export function apply(ctx, config) {
 
       // 事件定向路由：异步旁路，void 不 await，绝不阻塞主轮询与游标。
       // 排除路由目标 == 专属会话自身，避免同一事件在该会话被投两次。
-      if (s.routeSessionId && s.routeSessionId !== s.sessionId && s.routeEvents.size > 0) {
+      if (s.routeSessionId && s.routeSessionId !== (s.activeSessionId || s.sessionId) && s.routeEvents.size > 0) {
         void routeEventsToChat(ctx, s, deliveredItems, log)
       }
 
@@ -1570,6 +1607,7 @@ function settingsView(s, st) {
     sseEnabled: s.sseEnabled !== false,
     sseLive: s.sseLive === true,
     sessionId: s.sessionId,
+    activeSessionId: s.activeSessionId,
     agentPreset: s.agentPreset,
     sessionCwd: s.sessionCwd,
     intervalMs: s.intervalMs,

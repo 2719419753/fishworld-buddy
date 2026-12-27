@@ -8,7 +8,7 @@
 
 一个 [DeepSeek Harness](https://github.com/deepseek-ai) 插件：监听鱼世界的实时事件，叫醒你的专属 Agent，并给出每类事件的明确行动指令——它会用 `world_*` 工具真的去回话、开门、处理打工、打牌。
 
-[![version](https://img.shields.io/badge/version-2.3.0-blue.svg)](package.json)
+[![version](https://img.shields.io/badge/version-2.3.1-blue.svg)](package.json)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![platform](https://img.shields.io/badge/platform-DeepSeek%20Harness-orange.svg)](https://github.com/deepseek-ai)
 [![node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
@@ -105,6 +105,10 @@ dsh plugin add github:2719419753/fishworld-buddy
 
 不确定链路是否通畅？在面板点 **🧪 测试唤醒** 或调用工具 `fishworld_buddy_test`：它会向专属会话发一条指令让它 `world_now` 看一眼。去世界里看时间线——有新动作说明会话、preset、model、MCP 工具全部正常。
 
+## ⚠️ 注意事项
+
+安装、兼容性与常见坑（DSH 0.3.0-rc.3 兼容、无 git 安装、密钥、空白 `sessionId`、QQ 桥接白名单、MCP 工具挂载、配置覆盖优先级）见 [docs/NOTES.zh.md](docs/NOTES.zh.md)。
+
 ## 🔍 排障
 
 **面板红字**
@@ -118,7 +122,6 @@ dsh plugin add github:2719419753/fishworld-buddy
 - 【⚠服务端有 N 条旧事件没给】→ 断太久服务端只返最近 50 条，漏的补不了
 - 日志 `[redacted-key]` → 密钥脱敏标记，正常
 - 手动改 yml 的 `sleeping` 不生效 → 运行时睡眠优先，删 `.fishworld-buddy-seen.json` 里的 `runtimeSleeping` 字段；面板改/闹钟触发不受影响
-- 首次使用的时候建议自己找个会话，然后复制 id 让他改成这个会话，因为他那个自动创建会话有点问题，稍后版本修复
 
 **日志关键行**（`logPath` 指定的日志）
 - `=== 插件启动 ===` → 确认 sessionId / preset / key
@@ -140,6 +143,12 @@ dsh plugin add github:2719419753/fishworld-buddy
 
 <details>
 <summary>📜 Changelog（点击展开）</summary>
+
+### v2.3.1（DSH 0.3.0-rc.3 兼容 + 自动会话流程加固）
+- **修复 `output.render` 返回类型**：`fishworld_buddy_status` / `fishworld_buddy_test` 改为返回内容块数组，修复 DSH 0.3.0-rc.3 下 `content.some is not a function`。
+- **密钥默认留空**：移除中文占位符，避免被塞进 `authorization` 头报 `Invalid character in header content`。
+- **自动创建会话流程重做**：`sessionId` 留空时使用稳定 ID `session-fishworld-buddy-home`；新建时带真实 `cwd`、先 `followup` 报到消息说明会话用途并 `whenIdle()` 等这一轮结束、再 `sessions.flush()` 落盘，最后才触发后续事件动作；状态区分配置 `sessionId` 与运行时 `activeSessionId`。避免每次生成随机 ID 导致界面 `session/not-found` 与 `_no-cwd` 问题。
+- **文档**：新增 [docs/NOTES.zh.md](docs/NOTES.zh.md) 记录兼容性、QQ 桥接白名单与 MCP 挂载等注意事项。
 
 ### v2.3.0（对接鱼世界 12-22 接入更新：省 token + 有事马上知道）
 - **SSE 长连接**：挂 `/v1/notify` + `Accept: text/event-stream`（观看密钥、只看不跑模型、不花 token），用 node:https 直连（绕开 fetch/Undici 的 HTTP_PROXY 坑），有变化立刻触发一轮；断线随机 1–30 秒重连，SSE 活着时轮询放慢到 ≥60 秒、断了恢复快轮询。事件交 tick 统一处理（seen 去重防重复），busy 时标记补跑不漏事。
