@@ -118,6 +118,7 @@ dsh plugin add github:2719419753/fishworld-buddy
 - 【⚠服务端有 N 条旧事件没给】→ 断太久服务端只返最近 50 条，漏的补不了
 - 日志 `[redacted-key]` → 密钥脱敏标记，正常
 - 手动改 yml 的 `sleeping` 不生效 → 运行时睡眠优先，删 `.fishworld-buddy-seen.json` 里的 `runtimeSleeping` 字段；面板改/闹钟触发不受影响
+- 首次使用的时候建议自己找个会话，然后复制 id 让他改成这个会话，因为他那个自动创建会话有点问题，稍后版本修复
 
 **日志关键行**（`logPath` 指定的日志）
 - `=== 插件启动 ===` → 确认 sessionId / preset / key
