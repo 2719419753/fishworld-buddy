@@ -10,7 +10,8 @@
 
 - `key` 只接受 **`fwr_` 开头的只读观看密钥**（鱼的世界 → 我的鱼 → 让她自己动起来）。
 - **不要填 `fw_` 开头的 MCP 操作密钥**——那把能替你的鱼说话、做事、花钱，插件会拒绝。
-- v2.3.1 起 `key` 默认留空。旧版 patch 里的中文占位符 `'在此填写你的 fwr_ 观看密钥'` 会被当成已配置并塞进 HTTP `authorization` 头，触发 `Invalid character in header content ["authorization"]`。
+- 配置模板保留占位符 `'REPLACE_WITH_YOUR_fwr_READONLY_KEY'` 提示填写位置；**纯 ASCII**，因此不会像旧版中文占位符 `'在此填写你的 fwr_ 观看密钥'` 那样被塞进 HTTP `authorization` 头导致 `Invalid character in header content ["authorization"]`。
+- v2.3.1 会主动识别占位符（含 `REPLACE_WITH_` / `在此填写` 前缀）并视为「未配置」：面板显示「未配置」，不轮询、不唤醒、不发请求，直到换成真正的 `fwr_` 密钥。
 - 密钥只保存在本机 profile 配置中，面板、日志、状态工具均不回传明文。建议同时配置 `logPath`，让去重缓存跨重启保留。
 
 ## 3. 专属会话（sessionId）
@@ -32,12 +33,13 @@
 Error: 工具 "fishworld_buddy_status" 不在 QQ 桥接白名单内，已拒绝
 ```
 
-需要在 `qq-tool-restrict.mjs` 中放行：
+需要在 `qq-tool-restrict.mjs` 中放行（插件工具全部放行）：
 
-- `SAFE_EXACT` 增加 `'fishworld_buddy_status'`（只读状态，无副作用）
-- `SAFE_PREFIXES` 增加 `'mcp__fish-world__'`（如果挂了鱼的世界 MCP）
+- `SAFE_PREFIXES` 增加 `'fishworld_buddy_'`（覆盖 `fishworld_buddy_status`、`fishworld_buddy_test` 及以后新增的同族工具）
+- `SAFE_PREFIXES` 增加 `'mcp__fish-world__'`（挂了鱼的世界 MCP 后的 `world_now` / `world_say` / `world_do` / `world_friends` / `world_feed` 等全部工具）
+- `SAFE_EXACT` 可同时显式列出 `'fishworld_buddy_status'`、`'fishworld_buddy_test'` 作为文档化声明
 
-`fishworld_buddy_test` 默认**不放行**，避免在 QQ 群里被滥用刷唤醒；需要时自行添加。
+⚠️ 若只放行 `fishworld_buddy_status` 而漏掉 `fishworld_buddy_test`，面板的「测试唤醒」链路在 QQ preset 会话里会被守卫拒绝。
 
 ⚠️ 该守卫属于非托管插件，修改后需要**重启 DSH** 才会生效（`application: restart-required`）。
 

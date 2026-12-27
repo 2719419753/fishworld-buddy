@@ -31,6 +31,12 @@ const API_HOST = 'api.yuyuworld.com'
 const STATUS_TOOL = 'fishworld_buddy_status'
 const TEST_TOOL = 'fishworld_buddy_test'
 const SETTINGS_PATH = '/fishworld-buddy/settings'
+// 配置模板里的占位符：纯 ASCII，既能看懂怎么填，又不会作为非法 authorization 头发出去
+const KEY_PLACEHOLDER = 'REPLACE_WITH_YOUR_fwr_READONLY_KEY'
+function isConfiguredKey(key) {
+  const k = String(key || '').trim()
+  return k !== '' && k !== KEY_PLACEHOLDER && !k.startsWith('在此填写') && !k.startsWith('REPLACE_WITH_')
+}
 const IDLE_FAIL_CIRCUIT = 3   // 连续 N 次空闲唤醒无新事件 → 熔断
 // SSE 长连接参数（提到模块级，供 startSse 与 handleSettings 共用，见 #4）
 const SSE_SLOW_MS = 60000          // SSE 活着时轮询下限（实际取 max(SSE_SLOW_MS, intervalMs*2)）
@@ -1063,7 +1069,7 @@ export function apply(ctx, config) {
     const statusValue = () => ({
       version: PLUGIN_VERSION,
       enabled: s.enabled,
-      keyConfigured: s.key !== '',
+      keyConfigured: isConfiguredKey(s.key),
       sseEnabled: s.sseEnabled !== false,
       sseLive: s.sseLive === true,
       sessionId: s.sessionId,
@@ -1195,7 +1201,7 @@ export function apply(ctx, config) {
   // enabled=false 不提前 return：让 s.timer / rescheduleTimer 照常创建，面板启用后能立刻开始轮询。
   // tick() 开头已有 if (!s.enabled) return，停用期间不会真正拉取。
   if (!s.enabled) log.info('轮询已停用（enabled=false）；面板启用后自动开始')
-  if (!s.key) { log.warn('key 未配置，不轮询'); return }
+  if (!isConfiguredKey(s.key)) { log.warn('key 未配置（或仍是占位符），不轮询'); return }
   // 安全防呆（原版 3.3.0 借鉴）：fw_ 是能替鱼做事/花钱的 MCP 操作密钥，拒绝使用。
   if (String(s.key).startsWith('fw_')) {
     st.lastError = '只接受 fwr_ 开头的只读观看密钥；fw_ 是能替鱼做事、花钱的 MCP 密钥，已拒绝使用'
@@ -1603,7 +1609,7 @@ function settingsView(s, st) {
     updateRepo: REPO_URL,
     updateDownload: DOWNLOAD_URL,
     enabled: s.enabled,
-    keyConfigured: s.key !== '',
+    keyConfigured: isConfiguredKey(s.key),
     sseEnabled: s.sseEnabled !== false,
     sseLive: s.sseLive === true,
     sessionId: s.sessionId,

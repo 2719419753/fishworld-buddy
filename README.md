@@ -146,7 +146,7 @@ dsh plugin add github:2719419753/fishworld-buddy
 
 ### v2.3.1（DSH 0.3.0-rc.3 兼容 + 自动会话流程加固）
 - **修复 `output.render` 返回类型**：`fishworld_buddy_status` / `fishworld_buddy_test` 改为返回内容块数组，修复 DSH 0.3.0-rc.3 下 `content.some is not a function`。
-- **密钥默认留空**：移除中文占位符，避免被塞进 `authorization` 头报 `Invalid character in header content`。
+- **密钥占位符安全化**：模板保留纯 ASCII 占位符 `REPLACE_WITH_YOUR_fwr_READONLY_KEY` 提示怎么填；插件主动识别占位符并视为「未配置」（不轮询、不发请求），不再像旧版中文占位符那样触发 `Invalid character in header content ["authorization"]`。
 - **自动创建会话流程重做**：`sessionId` 留空时使用稳定 ID `session-fishworld-buddy-home`；新建时带真实 `cwd`、先 `followup` 报到消息说明会话用途并 `whenIdle()` 等这一轮结束、再 `sessions.flush()` 落盘，最后才触发后续事件动作；状态区分配置 `sessionId` 与运行时 `activeSessionId`。避免每次生成随机 ID 导致界面 `session/not-found` 与 `_no-cwd` 问题。
 - **文档**：新增 [docs/NOTES.zh.md](docs/NOTES.zh.md) 记录兼容性、QQ 桥接白名单与 MCP 挂载等注意事项。
 
